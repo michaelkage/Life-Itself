@@ -34,6 +34,7 @@ district stop caring about shoplifting; they do not stop caring about a shooting
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 from .gossip import Rumour
 from .model import ActionTag, District, NPC, NPCMemory
