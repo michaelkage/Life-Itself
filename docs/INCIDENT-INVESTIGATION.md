@@ -44,3 +44,34 @@ C++ core tests cover:
 - A later single-witness incident does not inherit corroboration from an earlier two-witness incident.
 - Unknown incident IDs and actor/incident mismatches are rejected.
 - A stale witness memory cannot advance a later event's investigation progress.
+
+
+## Durable investigation case lifecycle
+
+Python exposes an append-only `InvestigationCaseLedger` keyed by the authoritative world-event ID. The case journal records opening, investigator assignment/reassignment, evidence collection, suspect identification, and closure as immutable transitions. Its projection is rebuilt from that journal and its canonical JSON snapshot replays the same case state.
+
+Evidence collection requires an actionable memory matching the incident's actor, action, and simulation timestamp. The memory must preserve a root created by one of the event's original witnesses. A relayed copy can therefore be collected from a recipient, but collecting the same root again through another recipient is rejected; gossip reach does not manufacture corroboration. Each evidence record retains the original root, current source holder, collecting investigator, collection tick, and observed confidence.
+
+Case ownership is enforced on reassignment, evidence collection, suspect identification, and closure. Suspect identification requires collected evidence and must agree with the actor attributed by the authoritative event. A closed case is immutable. Closure reason and tick are explicit, so an unfounded closure is distinguishable from a referral for prosecution.
+
+Example:
+
+```python
+cases = InvestigationCaseLedger(world_events)
+case = cases.open_case("incident-42", opened_tick=event.tick)
+case = cases.assign_investigator("incident-42", "officer-7", tick=event.tick + 1)
+case = cases.collect_evidence(
+    "incident-42", witness_memory, collected_tick=event.tick + 2,
+    collected_by_id="officer-7",
+)
+case = cases.identify_suspect(
+    "incident-42", "suspect-3", tick=event.tick + 3,
+    identified_by_id="officer-7",
+)
+case = cases.close_case(
+    "incident-42", tick=event.tick + 4, reason="referred for prosecution",
+    closed_by_id="officer-7",
+)
+```
+
+The case journal is a separate persisted component: restore the authoritative `WorldEventLedger` first, then restore with `InvestigationCaseLedger.from_json(payload, events)`. No existing world-event or NPC snapshot schema is changed.
