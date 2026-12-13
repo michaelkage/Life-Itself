@@ -526,17 +526,36 @@ WorldAdvanceReport SimulationWorld::advance_ticks(
             district_result.scars = tick_day(district, weather_severity);
             for (OngoingEvent& event : state_.ongoing_events) {
                 if (event.district_id != district.district_id || event.resolved) continue;
+                // Old snapshots may contain pre-incident-scoped evidence roots.
+                // Accept those only when this actor/action/hour identifies one
+                // unambiguous event; otherwise a same-hour offence could borrow it.
+                const bool legacy_event_unambiguous = std::count_if(
+                    state_.ongoing_events.begin(), state_.ongoing_events.end(),
+                    [&event](const OngoingEvent& candidate) {
+                        return candidate.actor_id == event.actor_id
+                            && candidate.action_tag == event.action_tag
+                            && candidate.created_hour == event.created_hour;
+                    }) == 1;
                 std::size_t actionable_witnesses = 0;
                 for (const EntityId& witness_id : event.witness_ids) {
                     const auto witness = std::find_if(state_.npcs.begin(), state_.npcs.end(),
                         [&witness_id](const NPC& candidate) { return candidate.entity_id == witness_id; });
                     if (witness == state_.npcs.end()) continue;
+                    const std::string expected_root = event.event_id + ":" + witness_id;
+                    const std::string legacy_root_prefix =
+                        "evidence:" + witness_id + ":" + event.actor_id + ":";
                     const bool has_actionable_memory = std::any_of(
                         witness->memories.begin(), witness->memories.end(),
-                        [&event](const NPCMemory& memory) {
+                        [&event, &expected_root, &legacy_root_prefix, legacy_event_unambiguous](
+                            const NPCMemory& memory) {
+                            const bool incident_root = memory.root_evidence_id == expected_root;
+                            const bool legacy_root = legacy_event_unambiguous
+                                && (memory.root_evidence_id.empty()
+                                    || memory.root_evidence_id.rfind(legacy_root_prefix, 0U) == 0U);
                             return memory.target_entity_id == event.actor_id
                                 && memory.action_tag == event.action_tag
                                 && memory.timestamp_hour == event.created_hour
+                                && (incident_root || legacy_root)
                                 && memory.is_actionable();
                         });
                     if (has_actionable_memory) ++actionable_witnesses;
@@ -1422,21 +1441,38 @@ CriminalFile SimulationWorld::build_criminal_file(
         throw std::invalid_argument("incident belongs to a different actor");
     }
 
-    // Establish the incident's independent evidence roots from its original
-    // witnesses, then include every relay carrying one of those roots. Matching
-    // only by action tag would combine separate offences committed at different
-    // times and create a legally misleading file.
+    // An event's root is event_id:witness_id in both language implementations.
+    // This distinguishes identical offences committed by the same actor in the
+    // same simulation hour. Legacy roots are usable only when no competing event
+    // shares the actor/action/hour tuple.
+    const bool legacy_event_unambiguous = std::count_if(
+        state_.ongoing_events.begin(), state_.ongoing_events.end(),
+        [&incident](const OngoingEvent& candidate) {
+            return candidate.actor_id == incident->actor_id
+                && candidate.action_tag == incident->action_tag
+                && candidate.created_hour == incident->created_hour;
+        }) == 1;
     std::set<std::string> incident_roots;
     for (const EntityId& witness_id : incident->witness_ids) {
         const auto witness = std::find_if(state_.npcs.begin(), state_.npcs.end(),
             [&witness_id](const NPC& npc) { return npc.entity_id == witness_id; });
         if (witness == state_.npcs.end()) continue;
+        const std::string expected_root = incident_id + ":" + witness_id;
+        const std::string legacy_root_prefix =
+            "evidence:" + witness_id + ":" + incident->actor_id + ":";
         for (const NPCMemory& memory : witness->memories) {
-            if (memory.target_entity_id == incident->actor_id
-                && memory.action_tag == incident->action_tag
-                && memory.timestamp_hour == incident->created_hour
-                && !memory.root_evidence_id.empty()) {
-                incident_roots.insert(memory.root_evidence_id);
+            if (memory.target_entity_id != incident->actor_id
+                || memory.action_tag != incident->action_tag
+                || memory.timestamp_hour != incident->created_hour) {
+                continue;
+            }
+            if (memory.root_evidence_id == expected_root
+                || (legacy_event_unambiguous
+                    && (memory.root_evidence_id.empty()
+                        || memory.root_evidence_id.rfind(legacy_root_prefix, 0U) == 0U))) {
+                if (!memory.root_evidence_id.empty()) {
+                    incident_roots.insert(memory.root_evidence_id);
+                }
             }
         }
     }
@@ -1449,7 +1485,10 @@ CriminalFile SimulationWorld::build_criminal_file(
                 || memory.timestamp_hour != incident->created_hour) {
                 continue;
             }
-            const bool original_legacy_witness = memory.root_evidence_id.empty()
+            const bool original_legacy_witness = legacy_event_unambiguous
+                && (memory.root_evidence_id.empty()
+                    || memory.root_evidence_id.rfind(
+                        "evidence:" + memory.witness_id + ":" + incident->actor_id + ":", 0U) == 0U)
                 && std::find(incident->witness_ids.begin(), incident->witness_ids.end(),
                     memory.witness_id) != incident->witness_ids.end();
             if (original_legacy_witness || incident_roots.contains(memory.root_evidence_id)) {
