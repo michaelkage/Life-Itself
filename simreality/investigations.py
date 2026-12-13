@@ -6,7 +6,8 @@ from enum import Enum
 import json
 import math
 
-from .model import ActionTag, NPCMemory
+from .model import ActionTag, Description, NPCMemory
+from .justice import CriminalFile, file_from_memories
 from .world_events import WorldEventLedger
 
 
@@ -288,6 +289,33 @@ class InvestigationCaseLedger:
         )
         self.append(entry)
         return self.get_case(case_id)
+
+    def build_criminal_file(self, case_id: str) -> CriminalFile:
+        """Build charges only from evidence formally collected into this case.
+
+        Collection records freeze confidence at collection time. Later NPC memory
+        decay cannot silently erase evidence already secured by police. One
+        collected root yields one witness; duplicate gossip holders never
+        manufacture corroboration.
+        """
+        case = self.get_case(case_id)
+        event = self.events.get(case.event_id)
+        actor_id = event_actor_id(event)
+        action = self._event_action(event)
+        memories = [
+            NPCMemory(
+                witness_id=item.source_entity_id,
+                target_entity_id=actor_id,
+                initial_impact=item.confidence,
+                retention=item.confidence,
+                timestamp_hour=0.0,
+                action_tag=action,
+                description=Description(),
+                root_evidence_id=item.root_evidence_id,
+            )
+            for item in case.evidence
+        ]
+        return file_from_memories(actor_id, memories)
 
     def get_case(self, case_id: str) -> InvestigationCase:
         try:
