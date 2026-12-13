@@ -1057,3 +1057,14 @@ __all__ += ["build_population_transaction_participants"]
 # Append-only provenance for claims, relays, and recipient-local investigations.
 from .information import ClaimResult, InformationClaim, InformationKind, InformationLedger, InvestigationEntry, InvestigationGroup
 __all__ += ["ClaimResult", "InformationClaim", "InformationKind", "InformationLedger", "InvestigationEntry", "InvestigationGroup"]
+
+
+# Append-only incident case ownership, evidence collection, suspect identification, and closure.
+from .investigations import (
+    InvestigationCase, InvestigationCaseLedger, InvestigationEvidence,
+    InvestigationEventKind, InvestigationJournalEntry, InvestigationStatus,
+)
+__all__ += [
+    "InvestigationCase", "InvestigationCaseLedger", "InvestigationEvidence",
+    "InvestigationEventKind", "InvestigationJournalEntry", "InvestigationStatus",
+]
