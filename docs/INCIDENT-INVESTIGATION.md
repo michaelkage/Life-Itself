@@ -74,4 +74,4 @@ case = cases.close_case(
 )
 ```
 
-The case journal is a separate persisted component: restore the authoritative `WorldEventLedger` first, then restore with `InvestigationCaseLedger.from_json(payload, events)`. No existing world-event or NPC snapshot schema is changed.
+The case journal is a separate persisted component: restore the authoritative `WorldEventLedger` first, then restore with `InvestigationCaseLedger.from_json(payload, events)`. `build_criminal_file(case_id)` derives charges only from collected roots and freezes their confidence at collection time, so later NPC memory decay cannot erase evidence already secured. No existing world-event or NPC snapshot schema is changed.
