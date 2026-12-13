@@ -36,7 +36,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .gossip import Rumour
-from .model import ActionTag, District, NPCMemory
+from .model import ActionTag, District, NPC, NPCMemory
+from .world_events import WorldEventLedger
 
 #: Severity of each offence, 0..1. Drives sentencing and what corruption can buy.
 SEVERITY: dict[ActionTag, float] = {
@@ -259,6 +260,81 @@ def convict(
     )
     criminal_file.convictions.append(record)
     return record
+
+
+def build_incident_criminal_file(
+    player_id: str,
+    incident_id: str,
+    events: WorldEventLedger,
+    npcs: dict[str, NPC],
+    *,
+    ticks_per_hour: float = 1.0,
+) -> CriminalFile:
+    """Build a legal file from one authoritative event and its original evidence roots.
+
+    Gossip recipients may contribute a memory only when it retains a root created
+    by an original witness to this event. Similar events, including same-hour
+    offences by the same actor, cannot lend evidence to this file.
+    """
+    if not isinstance(player_id, str) or not player_id.strip():
+        raise ValueError("player_id must be a non-empty string")
+    if not isinstance(incident_id, str) or not incident_id.strip():
+        raise ValueError("incident_id must be a non-empty string")
+    if not isinstance(events, WorldEventLedger):
+        raise TypeError("events must be a WorldEventLedger")
+    if not isinstance(npcs, dict) or any(not isinstance(npc, NPC) for npc in npcs.values()):
+        raise TypeError("npcs must map entity IDs to NPC instances")
+    if isinstance(ticks_per_hour, bool) or not isinstance(ticks_per_hour, (int, float)):
+        raise ValueError("ticks_per_hour must be a positive finite number")
+    if not math.isfinite(ticks_per_hour) or ticks_per_hour <= 0:
+        raise ValueError("ticks_per_hour must be a positive finite number")
+
+    event = events.get(incident_id)
+    attributes = dict(event.attributes)
+    actor_id = attributes.get("target_entity_id")
+    raw_action = attributes.get("action_tag")
+    if actor_id != player_id:
+        raise ValueError("incident belongs to a different actor")
+    if not isinstance(raw_action, str):
+        raise ValueError("incident has no supported criminal action")
+    try:
+        action_tag = ActionTag(raw_action)
+    except ValueError:
+        raise ValueError("incident has no supported criminal action") from None
+    if action_tag not in {
+        ActionTag.CRIME_THEFT,
+        ActionTag.CRIME_ASSAULT,
+        ActionTag.CRIME_ARMED_ASSAULT,
+        ActionTag.CRIME_VANDALISM,
+    }:
+        raise ValueError("incident is not a criminal offence")
+
+    timestamp_hour = event.tick / float(ticks_per_hour)
+    roots: set[str] = set()
+    for witness_id in event.witnesses:
+        witness = npcs.get(witness_id)
+        if witness is None:
+            continue
+        expected_root = f"{event.event_id}:{witness_id}"
+        for memory in witness.memories:
+            if (
+                memory.target_entity_id == player_id
+                and memory.action_tag is action_tag
+                and memory.timestamp_hour == timestamp_hour
+                and memory.root_evidence_id == expected_root
+            ):
+                roots.add(expected_root)
+
+    incident_memories = [
+        memory
+        for npc in npcs.values()
+        for memory in npc.memories
+        if memory.target_entity_id == player_id
+        and memory.action_tag is action_tag
+        and memory.timestamp_hour == timestamp_hour
+        and memory.root_evidence_id in roots
+    ]
+    return file_from_memories(player_id, incident_memories)
 
 
 def register_bribe_attempt(criminal_file: CriminalFile) -> CriminalFile:
