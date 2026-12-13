@@ -1,0 +1,150 @@
+import unittest
+
+from simreality import (
+    ActionTag, Description, NPCMemory, WorldEventLedger,
+    InvestigationCaseLedger, InvestigationEventKind, InvestigationStatus,
+)
+
+
+def make_events():
+    ledger = WorldEventLedger()
+    ledger.append(ledger.make_event(
+        "theft-1", 10, "crime", participants=("player",),
+        witnesses=("witness-a", "witness-b"),
+        attributes={
+            "action_tag": ActionTag.CRIME_THEFT.value,
+            "target_entity_id": "player",
+        },
+    ))
+    return ledger
+
+
+def memory(witness_id="witness-a", root="theft-1:witness-a", target="player", hour=10.0):
+    return NPCMemory(
+        witness_id=witness_id, target_entity_id=target, initial_impact=1.0,
+        retention=0.9, timestamp_hour=hour, action_tag=ActionTag.CRIME_THEFT,
+        description=Description(),
+        root_evidence_id=root,
+    )
+
+
+class TestInvestigationCaseLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.events = make_events()
+        self.ledger = InvestigationCaseLedger(self.events)
+        self.ledger.open_case("theft-1", 10)
+
+    def test_case_ownership_evidence_suspect_and_closure(self):
+        case = self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        self.assertEqual(case.investigator_id, "officer-7")
+
+        case = self.ledger.collect_evidence(
+            "theft-1", memory(), 12, collected_by_id="officer-7",
+        )
+        self.assertEqual(len(case.evidence), 1)
+        self.assertEqual(case.evidence[0].root_evidence_id, "theft-1:witness-a")
+
+        case = self.ledger.identify_suspect(
+            "theft-1", "player", 13, identified_by_id="officer-7",
+        )
+        self.assertEqual(case.suspect_id, "player")
+
+        case = self.ledger.close_case(
+            "theft-1", 14, "evidence referred for prosecution",
+            closed_by_id="officer-7",
+        )
+        self.assertEqual(case.status, InvestigationStatus.CLOSED)
+        self.assertEqual(case.closed_tick, 14)
+        self.assertEqual(case.closure_reason, "evidence referred for prosecution")
+
+    def test_only_assigned_investigator_can_collect_or_close(self):
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        with self.assertRaises(PermissionError):
+            self.ledger.collect_evidence(
+                "theft-1", memory(), 12, collected_by_id="officer-8",
+            )
+        with self.assertRaises(PermissionError):
+            self.ledger.close_case(
+                "theft-1", 12, "unauthorized", closed_by_id="officer-8",
+            )
+
+    def test_gossip_recipients_cannot_duplicate_one_evidence_root(self):
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        self.ledger.collect_evidence(
+            "theft-1", memory(), 12, collected_by_id="officer-7",
+        )
+        relay = memory(witness_id="recipient")
+        with self.assertRaises(ValueError):
+            self.ledger.collect_evidence(
+                "theft-1", relay, 13, collected_by_id="officer-7",
+            )
+        self.assertEqual(len(self.ledger.get_case("theft-1").evidence), 1)
+
+    def test_evidence_must_match_incident_actor_action_time_and_root(self):
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        for candidate in (
+            memory(target="someone-else"),
+            memory(hour=11.0),
+            memory(root="another-event:witness-a"),
+            memory(root="theft-1:unlisted-witness"),
+        ):
+            with self.assertRaises(ValueError):
+                self.ledger.collect_evidence(
+                    "theft-1", candidate, 12, collected_by_id="officer-7",
+                )
+
+    def test_suspect_requires_evidence_and_must_match_event_subject(self):
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        with self.assertRaises(ValueError):
+            self.ledger.identify_suspect(
+                "theft-1", "player", 12, identified_by_id="officer-7",
+            )
+        self.ledger.collect_evidence(
+            "theft-1", memory(), 12, collected_by_id="officer-7",
+        )
+        with self.assertRaises(ValueError):
+            self.ledger.identify_suspect(
+                "theft-1", "someone-else", 13, identified_by_id="officer-7",
+            )
+
+    def test_closed_case_is_immutable(self):
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        self.ledger.close_case("theft-1", 12, "unfounded", closed_by_id="officer-7")
+        with self.assertRaises(ValueError):
+            self.ledger.identify_suspect(
+                "theft-1", "player", 13, identified_by_id="officer-7",
+            )
+
+    def test_case_journal_round_trips_and_replays_identically(self):
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        self.ledger.collect_evidence(
+            "theft-1", memory(), 12, collected_by_id="officer-7",
+        )
+        self.ledger.identify_suspect(
+            "theft-1", "player", 13, identified_by_id="officer-7",
+        )
+        encoded = self.ledger.to_json()
+        restored = InvestigationCaseLedger.from_json(encoded, self.events)
+        self.assertEqual(restored.to_json(), encoded)
+        self.assertEqual(restored.cases(), self.ledger.cases())
+        self.assertEqual(
+            [entry.kind for entry in restored.snapshot()],
+            [InvestigationEventKind.OPENED, InvestigationEventKind.ASSIGNED,
+             InvestigationEventKind.EVIDENCE_COLLECTED,
+             InvestigationEventKind.SUSPECT_IDENTIFIED],
+        )
+
+    def test_opening_non_criminal_event_is_rejected(self):
+        self.events.append(self.events.make_event(
+            "ordinary", 10, "interaction", participants=("player",),
+            attributes={
+                "action_tag": ActionTag.INTERACTION_POLITE.value,
+                "target_entity_id": "player",
+            },
+        ))
+        with self.assertRaises(ValueError):
+            self.ledger.open_case("ordinary", 10)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
