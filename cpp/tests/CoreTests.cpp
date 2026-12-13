@@ -828,7 +828,9 @@ int main() {
     same_hour_witness_b.district_id = "same-hour-district";
     same_hour_state.npcs = {
         same_hour_actor, same_hour_witness_a, same_hour_witness_b};
-    SimulationWorld same_hour_world(std::move(same_hour_state), 0.0, 13U);
+    // Start just before the daily boundary so evidence is still fresh when
+    // the investigation tick evaluates it.
+    SimulationWorld same_hour_world(std::move(same_hour_state), 23.0, 13U);
     assert(same_hour_world.record_witnessed_action(
         "same-hour-actor", ActionTag::CrimeTheft, scene_description,
         {"same-hour-witness-a"}) == 1U);
@@ -850,7 +852,7 @@ int main() {
     assert(same_hour_first_file.charges.front().evidence == EvidenceKind::SingleWitness);
     assert(same_hour_second_file.charges.front().evidence == EvidenceKind::SingleWitness);
     same_hour_world.state().npcs[1].memories.clear();
-    (void)same_hour_world.advance(24.0);
+    (void)same_hour_world.advance(1.0);
     assert(same_hour_world.state().ongoing_events[0].investigation_progress == 0.0);
     assert(same_hour_world.state().ongoing_events[1].investigation_progress > 0.0);
 
