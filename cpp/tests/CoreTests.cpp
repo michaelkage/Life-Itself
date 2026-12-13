@@ -809,6 +809,51 @@ int main() {
     }
     assert(wrong_incident_actor_rejected);
 
+    // Identical offences in the same simulation hour still receive distinct
+    // roots. A relay from the second event cannot enter the first file or
+    // advance the first event's investigation.
+    WorldState same_hour_state;
+    District same_hour_district;
+    same_hour_district.district_id = "same-hour-district";
+    same_hour_district.security_presence = 1.0;
+    same_hour_state.districts.push_back(same_hour_district);
+    NPC same_hour_actor;
+    same_hour_actor.entity_id = "same-hour-actor";
+    same_hour_actor.district_id = "same-hour-district";
+    NPC same_hour_witness_a;
+    same_hour_witness_a.entity_id = "same-hour-witness-a";
+    same_hour_witness_a.district_id = "same-hour-district";
+    NPC same_hour_witness_b;
+    same_hour_witness_b.entity_id = "same-hour-witness-b";
+    same_hour_witness_b.district_id = "same-hour-district";
+    same_hour_state.npcs = {
+        same_hour_actor, same_hour_witness_a, same_hour_witness_b};
+    SimulationWorld same_hour_world(std::move(same_hour_state), 0.0, 13U);
+    assert(same_hour_world.record_witnessed_action(
+        "same-hour-actor", ActionTag::CrimeTheft, scene_description,
+        {"same-hour-witness-a"}) == 1U);
+    assert(same_hour_world.record_witnessed_action(
+        "same-hour-actor", ActionTag::CrimeTheft, scene_description,
+        {"same-hour-witness-b"}) == 1U);
+    const auto& same_hour_memories = same_hour_world.state().npcs;
+    assert(same_hour_memories[1].memories.front().root_evidence_id
+        != same_hour_memories[2].memories.front().root_evidence_id);
+    NPCMemory same_hour_relay = same_hour_memories[2].memories.front();
+    same_hour_relay.witness_id = "same-hour-witness-a";
+    same_hour_world.state().npcs[1].memories.push_back(same_hour_relay);
+    const CriminalFile same_hour_first_file =
+        same_hour_world.build_criminal_file("same-hour-actor", "event-1");
+    const CriminalFile same_hour_second_file =
+        same_hour_world.build_criminal_file("same-hour-actor", "event-2");
+    assert(same_hour_first_file.charges.size() == 1U);
+    assert(same_hour_second_file.charges.size() == 1U);
+    assert(same_hour_first_file.charges.front().evidence == EvidenceKind::SingleWitness);
+    assert(same_hour_second_file.charges.front().evidence == EvidenceKind::SingleWitness);
+    same_hour_world.state().npcs[1].memories.clear();
+    (void)same_hour_world.advance(24.0);
+    assert(same_hour_world.state().ongoing_events[0].investigation_progress == 0.0);
+    assert(same_hour_world.state().ongoing_events[1].investigation_progress > 0.0);
+
     // A witness to an earlier theft cannot advance an unrelated later
     // investigation merely because the actor and action tag happen to match.
     WorldState stale_evidence_state;
