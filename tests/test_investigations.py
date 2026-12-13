@@ -43,18 +43,26 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         )
         self.assertEqual(len(case.evidence), 1)
         self.assertEqual(case.evidence[0].root_evidence_id, "theft-1:witness-a")
+        case = self.ledger.collect_evidence(
+            "theft-1",
+            memory(witness_id="witness-b", root="theft-1:witness-b"),
+            13, collected_by_id="officer-7",
+        )
+        criminal_file = self.ledger.build_criminal_file("theft-1")
+        self.assertEqual(len(criminal_file.charges), 1)
+        self.assertEqual(criminal_file.charges[0].evidence, "corroborated")
 
         case = self.ledger.identify_suspect(
-            "theft-1", "player", 13, identified_by_id="officer-7",
+            "theft-1", "player", 14, identified_by_id="officer-7",
         )
         self.assertEqual(case.suspect_id, "player")
 
         case = self.ledger.close_case(
-            "theft-1", 14, "evidence referred for prosecution",
+            "theft-1", 15, "evidence referred for prosecution",
             closed_by_id="officer-7",
         )
         self.assertEqual(case.status, InvestigationStatus.CLOSED)
-        self.assertEqual(case.closed_tick, 14)
+        self.assertEqual(case.closed_tick, 15)
         self.assertEqual(case.closure_reason, "evidence referred for prosecution")
 
     def test_only_assigned_investigator_can_collect_or_close(self):
