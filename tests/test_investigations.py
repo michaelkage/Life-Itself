@@ -141,6 +141,9 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         self.ledger.identify_suspect(
             "theft-1", "player", 13, identified_by_id="officer-7",
         )
+        self.ledger.close_case(
+            "theft-1", 14, "referred for prosecution", closed_by_id="officer-7",
+        )
         encoded = self.ledger.to_json()
         restored = InvestigationCaseLedger.from_json(encoded, self.events)
         self.assertEqual(restored.to_json(), encoded)
@@ -149,7 +152,8 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
             [entry.kind for entry in restored.snapshot()],
             [InvestigationEventKind.OPENED, InvestigationEventKind.ASSIGNED,
              InvestigationEventKind.EVIDENCE_COLLECTED,
-             InvestigationEventKind.SUSPECT_IDENTIFIED],
+             InvestigationEventKind.SUSPECT_IDENTIFIED,
+             InvestigationEventKind.CLOSED],
         )
 
     def test_opening_non_criminal_event_is_rejected(self):
