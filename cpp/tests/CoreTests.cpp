@@ -779,27 +779,31 @@ int main() {
 
     // A later offence with the same actor and action is a separate case. Its
     // file must not inherit the first incident's two independent witnesses.
-    (void)world.advance(1.0);
-    assert(world.record_witnessed_action(
+    // Use a copy so this focused scenario does not advance the shared fixture's
+    // simulation clock or perturb the deterministic-world assertions below.
+    SimulationWorld incident_world = world;
+    (void)incident_world.advance(1.0);
+    assert(incident_world.record_witnessed_action(
         "player", ActionTag::CrimeTheft, scene_description, {"speaker"}) == 1U);
-    const CriminalFile second_incident_file = world.build_criminal_file("player", "event-2");
+    const CriminalFile second_incident_file =
+        incident_world.build_criminal_file("player", "event-2");
     assert(second_incident_file.charges.size() == 1U);
     assert(second_incident_file.charges.front().evidence == EvidenceKind::SingleWitness);
     const Consequence incident_police_response =
-        world.resolve_criminal_incident("event-2", "incident-officer");
+        incident_world.resolve_criminal_incident("event-2", "incident-officer");
     assert(std::holds_alternative<Arrest>(incident_police_response));
     assert(std::get<Arrest>(incident_police_response).charge.action_tag == ActionTag::CrimeTheft);
 
     bool missing_incident_rejected = false;
     try {
-        (void)world.build_criminal_file("player", "event-missing");
+        (void)incident_world.build_criminal_file("player", "event-missing");
     } catch (const std::out_of_range&) {
         missing_incident_rejected = true;
     }
     assert(missing_incident_rejected);
     bool wrong_incident_actor_rejected = false;
     try {
-        (void)world.build_criminal_file("another-actor", "event-1");
+        (void)incident_world.build_criminal_file("another-actor", "event-1");
     } catch (const std::invalid_argument&) {
         wrong_incident_actor_rejected = true;
     }
