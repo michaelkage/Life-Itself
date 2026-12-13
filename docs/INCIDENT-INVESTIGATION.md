@@ -8,6 +8,8 @@ An offence is an event, not an action category. Two thefts committed by the same
 
 The event's creation hour, actor, action tag, and incident-scoped root identity are checked together. New C++ and Python observations use the same `<event_id>:<witness_id>` root format. This also separates two identical offences committed by the same actor in the same simulation hour. Relayed memories are admitted only when they preserve one of the selected event's original roots. Legacy C++ roots are accepted only when the actor/action/hour tuple identifies one unambiguous event; ambiguous legacy evidence is deliberately excluded rather than assigned to the wrong case.
 
+Python exposes the equivalent `simreality.build_incident_criminal_file(player_id, incident_id, events, npcs, ticks_per_hour=...)` helper. It resolves the authoritative `WorldEvent`, validates the actor and criminal action, and admits only witness memories and gossip relays rooted at that event's original `(event_id, witness_id)` observations. Its tick-to-hour conversion uses the caller's explicit `ticks_per_hour` scale so the event and NPC memory timestamps share one simulation-time basis.
+
 The existing `build_criminal_file(player_id)` aggregate API remains available for reputation and broad character-history queries. Legal decisions that concern one incident should use the incident-scoped overload. The `resolve_criminal_incident(incident_id, officer_id)` entry point validates that the event is a criminal offence, builds its incident-scoped file, and passes that file through the existing district enforcement rules. This removes the need for a caller to accidentally supply an aggregate file from unrelated events.
 
 ## Investigation advancement
@@ -30,6 +32,11 @@ const Consequence response =
 The method rejects unknown IDs and non-criminal events. It derives the actor, district, action, and evidence set from the authoritative event record; callers cannot substitute an unrelated action tag or aggregate evidence file.
 
 ## Regression coverage
+
+Python regression tests cover:
+- Same-hour incidents cannot share evidence through a relay.
+- Distinct original witness roots from one incident corroborate.
+- Actor mismatches and non-criminal events are rejected.
 
 C++ core tests cover:
 - Separate incidents with the same actor and action produce separate criminal files.
