@@ -38,6 +38,7 @@ from .ecosystem import (
 )
 from .gossip import Conversation, Rumour, converse, police_response, retell
 from . import districts, fixers, justice, reputation, trauma
+from .justice import build_incident_criminal_file
 
 __all__ = [
     "ActionTag",
@@ -67,6 +68,7 @@ __all__ = [
     "districts",
     "fixers",
     "justice",
+    "build_incident_criminal_file",
     "reputation",
     "trauma",
 ]
