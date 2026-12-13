@@ -65,6 +65,16 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         self.assertEqual(case.closed_tick, 15)
         self.assertEqual(case.closure_reason, "evidence referred for prosecution")
 
+    def test_collected_confidence_is_frozen_after_memory_decay(self):
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        observed = memory()
+        self.ledger.collect_evidence(
+            "theft-1", observed, 12, collected_by_id="officer-7",
+        )
+        observed.retention = 0.1
+        criminal_file = self.ledger.build_criminal_file("theft-1")
+        self.assertEqual(len(criminal_file.provable_charges()), 1)
+
     def test_only_assigned_investigator_can_collect_or_close(self):
         self.ledger.assign_investigator("theft-1", "officer-7", 11)
         with self.assertRaises(PermissionError):
