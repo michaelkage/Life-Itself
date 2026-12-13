@@ -1157,6 +1157,8 @@ std::size_t SimulationWorld::record_witnessed_action(
     const EntityId& actor_id, ActionTag action_tag, Description description,
     const std::vector<EntityId>& witness_ids, const EntityId& victim_id) {
     const NPC& actor = find_npc(actor_id);
+    const std::string event_id =
+        "event-" + std::to_string(state_.ongoing_events.size() + 1U);
     std::vector<NPC*> witnesses;
     std::vector<EntityId> processed;
     processed.reserve(witness_ids.size());
@@ -1197,9 +1199,9 @@ std::size_t SimulationWorld::record_witnessed_action(
         const auto observed_tick = static_cast<std::int64_t>(
             std::llround(std::max(0.0, runtime_.total_hours()) * 1000.0));
         const std::string observed_proposition = "action:" + std::to_string(static_cast<unsigned int>(action_tag));
-        const std::string observed_root = "evidence:" + witness->entity_id + ":"
-            + actor_id + ":" + observed_proposition + ":"
-            + std::to_string(std::llround(runtime_.total_hours() * 1000.0));
+        // Evidence identity is incident-scoped. Actor/action/time alone
+        // cannot distinguish two identical offences in the same simulation hour.
+        const std::string observed_root = event_id + ":" + witness->entity_id;
         memory.root_evidence_id = observed_root;
         witness->memories.push_back(memory);
         const std::string observed_claim_id = "observation:" + observed_root + ":"
@@ -1279,7 +1281,7 @@ std::size_t SimulationWorld::record_witnessed_action(
     }
 
     OngoingEvent event;
-    event.event_id = "event-" + std::to_string(state_.ongoing_events.size() + 1U);
+    event.event_id = event_id;
     event.district_id = actor.district_id;
     event.actor_id = actor_id;
     event.action_tag = action_tag;
