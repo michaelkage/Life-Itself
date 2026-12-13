@@ -145,6 +145,7 @@ class InvestigationCaseLedger:
                 raise ValueError("case is already open or has been closed")
             event = self.events.get(entry.case_id)
             self._event_action(event)
+            event_actor_id(event)
             if entry.tick < event.tick:
                 raise ValueError("case cannot open before its world event")
             if entry.actor_id or entry.subject_id or entry.root_evidence_id or entry.reason:
@@ -317,6 +318,8 @@ class InvestigationCaseLedger:
             raw = json.loads(payload)
             if not isinstance(raw, dict) or raw.get("schema_version") != cls.SCHEMA_VERSION:
                 raise ValueError("unsupported investigation case schema version")
+            if not isinstance(raw.get("entries"), list):
+                raise ValueError("investigation entries must be a list")
             entries = tuple(InvestigationJournalEntry(
                 entry_id=item["entry_id"], case_id=item["case_id"], tick=item["tick"],
                 kind=InvestigationEventKind(item["kind"]), actor_id=item.get("actor_id", ""),
