@@ -783,6 +783,18 @@ void write_investigation_cases(std::ostream& out, const WorldState& state) {
                 && (item.closed_tick < item.opened_tick || item.closure_reason.empty()))) {
             throw std::invalid_argument("invalid investigation case identity or lifecycle");
         }
+        const auto source_event = std::find_if(state.ongoing_events.begin(), state.ongoing_events.end(),
+            [&item](const OngoingEvent& candidate) { return candidate.event_id == item.case_id; });
+        if (source_event == state.ongoing_events.end() || source_event->actor_id != item.actor_id
+            || (source_event->action_tag != ActionTag::CrimeTheft
+                && source_event->action_tag != ActionTag::CrimeAssault
+                && source_event->action_tag != ActionTag::CrimeArmedAssault
+                && source_event->action_tag != ActionTag::CrimeVandalism)) {
+            throw std::invalid_argument("investigation case must reference its authoritative criminal event");
+        }
+        std::set<std::string> original_roots;
+        for (const auto& witness : source_event->witness_ids)
+            original_roots.insert(item.case_id + ":" + witness);
         write_string(out, item.case_id);
         write_string(out, item.actor_id);
         write_string(out, item.investigator_id);
@@ -797,7 +809,7 @@ void write_investigation_cases(std::ostream& out, const WorldState& state) {
             if (evidence.root_evidence_id.empty() || evidence.source_holder_id.empty()
                 || evidence.collected_by_id.empty() || evidence.collected_tick < item.opened_tick
                 || !std::isfinite(evidence.confidence) || evidence.confidence < 0.0
-                || evidence.confidence > 1.0 || !roots.insert(evidence.root_evidence_id).second) {
+                || evidence.confidence > 1.0 || !roots.insert(evidence.root_evidence_id).second\n                || !original_roots.contains(evidence.root_evidence_id)) {
                 throw std::invalid_argument("invalid or duplicate collected investigation evidence");
             }
             write_string(out, evidence.root_evidence_id);
@@ -891,8 +903,18 @@ void read_investigation_cases(std::istream& in, WorldState& state) {
         }
         const auto event = std::find_if(state.ongoing_events.begin(), state.ongoing_events.end(),
             [&item](const OngoingEvent& candidate) { return candidate.event_id == item.case_id; });
-        if (event == state.ongoing_events.end() || event->actor_id != item.actor_id)
-            throw std::runtime_error("investigation case does not match an authoritative world event");
+        if (event == state.ongoing_events.end() || event->actor_id != item.actor_id
+            || (event->action_tag != ActionTag::CrimeTheft
+                && event->action_tag != ActionTag::CrimeAssault
+                && event->action_tag != ActionTag::CrimeArmedAssault
+                && event->action_tag != ActionTag::CrimeVandalism))
+            throw std::runtime_error("investigation case does not match an authoritative criminal event");
+        std::set<std::string> original_roots;
+        for (const auto& witness : event->witness_ids)
+            original_roots.insert(item.case_id + ":" + witness);
+        for (const auto& evidence : item.evidence)
+            if (!original_roots.contains(evidence.root_evidence_id))
+                throw std::runtime_error("investigation evidence is not rooted in an original incident witness");
         state.investigation_cases.push_back(std::move(item));
     }
 }
