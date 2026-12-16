@@ -130,6 +130,51 @@ int main() {
     SimulationWorld dual_clock_restored = load_world(dual_clock_save);
     assert(std::abs(dual_clock_restored.total_hours() - 1.0) < 1e-9);
     assert(std::abs(dual_clock_restored.real_time_seconds() - 3.0) < 1e-9);
+    WorldState case_state;
+    OngoingEvent case_event;
+    case_event.event_id = "case-incident-1";
+    case_event.actor_id = "suspect-1";
+    case_event.action_tag = ActionTag::CrimeTheft;
+    case_event.district_id = "district-1";
+    case_event.witness_ids = {"witness-1"};
+    case_state.ongoing_events.push_back(case_event);
+    InvestigationCase durable_case;
+    durable_case.case_id = "case-incident-1";
+    durable_case.actor_id = "suspect-1";
+    durable_case.investigator_id = "officer-1";
+    durable_case.suspect_id = "suspect-1";
+    durable_case.opened_tick = 10;
+    durable_case.status = InvestigationCaseStatus::Closed;
+    durable_case.closed_tick = 14;
+    durable_case.closure_reason = "referred for prosecution";
+    durable_case.evidence.push_back({
+        "case-incident-1:witness-1", "witness-1", "officer-1", 12, 0.92});
+    durable_case.journal = {
+        {0, InvestigationJournalKind::Opened, 10, "system", "", "", ""},
+        {1, InvestigationJournalKind::Assigned, 11, "system", "officer-1", "", ""},
+        {2, InvestigationJournalKind::EvidenceCollected, 12, "officer-1", "witness-1",
+            "case-incident-1:witness-1", ""},
+        {3, InvestigationJournalKind::SuspectIdentified, 13, "officer-1", "suspect-1", "", ""},
+        {4, InvestigationJournalKind::Closed, 14, "officer-1", "", "", "referred for prosecution"}
+    };
+    case_state.investigation_cases.push_back(durable_case);
+    SimulationWorld case_world(std::move(case_state));
+    std::stringstream case_save(std::ios::in | std::ios::out | std::ios::binary);
+    save_world(case_world, case_save);
+    case_save.seekg(0);
+    SimulationWorld case_restored = load_world(case_save);
+    assert(case_restored.state().investigation_cases.size() == 1U);
+    const auto& restored_case = case_restored.state().investigation_cases.front();
+    assert(restored_case.case_id == "case-incident-1");
+    assert(restored_case.investigator_id == "officer-1");
+    assert(restored_case.status == InvestigationCaseStatus::Closed);
+    assert(restored_case.closed_tick == 14);
+    assert(restored_case.closure_reason == "referred for prosecution");
+    assert(restored_case.evidence.size() == 1U);
+    assert(restored_case.evidence.front().root_evidence_id == "case-incident-1:witness-1");
+    assert(std::abs(restored_case.evidence.front().confidence - 0.92) < 1e-9);
+    assert(restored_case.journal.size() == 5U);
+    assert(restored_case.journal.back().kind == InvestigationJournalKind::Closed);
     const auto restored_frame = dual_clock_restored.advance_frame(0.5, 2.0);
     assert(restored_frame.ticks.size() == 1U);
     assert(std::abs(dual_clock_restored.total_hours() - 2.0) < 1e-9);
