@@ -22,6 +22,7 @@ constexpr std::array<char, 8> kMagicV9{{'S', 'R', 'E', 'C', 'O', 'R', 'E', '9'}}
 constexpr std::array<char, 8> kMagicV10{{'S', 'R', 'E', 'C', 'O', 'R', 'E', 'A'}};
 constexpr std::array<char, 8> kMagicV11{{'S', 'R', 'E', 'C', 'O', 'R', 'E', 'B'}};
 constexpr std::array<char, 8> kMagicV12{{'S', 'R', 'E', 'C', 'O', 'R', 'E', 'C'}};
+constexpr std::array<char, 8> kMagicV13{{'S', 'R', 'E', 'C', 'O', 'R', 'E', 'D'}};
 constexpr std::uint32_t kMaxCollectionItems = 1'000'000;
 constexpr std::uint32_t kMaxStringBytes = 16U * 1024U * 1024U;
 static_assert(sizeof(double) == sizeof(std::uint64_t));
@@ -770,10 +771,135 @@ void read_information_ledger(std::istream& in, InformationLedger& ledger) {
     }
 }
 
+
+void write_investigation_cases(std::ostream& out, const WorldState& state) {
+    write_count(out, state.investigation_cases.size());
+    for (const auto& item : state.investigation_cases) {
+        if (item.case_id.empty() || item.actor_id.empty() || item.opened_tick < 0
+            || (item.status == InvestigationCaseStatus::Open
+                && (item.closed_tick != -1 || !item.closure_reason.empty()))
+            || (item.status == InvestigationCaseStatus::Closed
+                && (item.closed_tick < item.opened_tick || item.closure_reason.empty()))) {
+            throw std::invalid_argument("invalid investigation case identity or lifecycle");
+        }
+        write_string(out, item.case_id);
+        write_string(out, item.actor_id);
+        write_string(out, item.investigator_id);
+        write_string(out, item.suspect_id);
+        write_u8(out, static_cast<std::uint8_t>(item.status));
+        write_u64(out, static_cast<std::uint64_t>(item.opened_tick));
+        write_u64(out, std::bit_cast<std::uint64_t>(item.closed_tick));
+        write_string(out, item.closure_reason);
+        write_count(out, item.evidence.size());
+        std::set<std::string> roots;
+        for (const auto& evidence : item.evidence) {
+            if (evidence.root_evidence_id.empty() || evidence.source_holder_id.empty()
+                || evidence.collected_by_id.empty() || evidence.collected_tick < item.opened_tick
+                || !std::isfinite(evidence.confidence) || evidence.confidence < 0.0
+                || evidence.confidence > 1.0 || !roots.insert(evidence.root_evidence_id).second) {
+                throw std::invalid_argument("invalid or duplicate collected investigation evidence");
+            }
+            write_string(out, evidence.root_evidence_id);
+            write_string(out, evidence.source_holder_id);
+            write_string(out, evidence.collected_by_id);
+            write_u64(out, static_cast<std::uint64_t>(evidence.collected_tick));
+            write_double(out, evidence.confidence);
+        }
+        write_count(out, item.journal.size());
+        std::int64_t previous_tick = -1;
+        for (std::size_t index = 0; index < item.journal.size(); ++index) {
+            const auto& entry = item.journal[index];
+            if (entry.sequence != index || entry.tick < item.opened_tick
+                || entry.tick < previous_tick || entry.actor_id.empty()) {
+                throw std::invalid_argument("invalid investigation journal ordering");
+            }
+            previous_tick = entry.tick;
+            write_u64(out, entry.sequence);
+            write_u8(out, static_cast<std::uint8_t>(entry.kind));
+            write_u64(out, static_cast<std::uint64_t>(entry.tick));
+            write_string(out, entry.actor_id);
+            write_string(out, entry.subject_id);
+            write_string(out, entry.evidence_root_id);
+            write_string(out, entry.reason);
+        }
+    }
+}
+
+void read_investigation_cases(std::istream& in, WorldState& state) {
+    const auto count = read_count(in);
+    std::set<std::string> case_ids;
+    state.investigation_cases.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        InvestigationCase item;
+        item.case_id = read_string(in);
+        item.actor_id = read_string(in);
+        item.investigator_id = read_string(in);
+        item.suspect_id = read_string(in);
+        item.status = read_enum<InvestigationCaseStatus>(in, 1U, "investigation case status");
+        const auto opened = read_u64(in);
+        if (opened > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+            throw std::runtime_error("investigation opened tick out of range");
+        item.opened_tick = static_cast<std::int64_t>(opened);
+        item.closed_tick = std::bit_cast<std::int64_t>(read_u64(in));
+        item.closure_reason = read_string(in);
+        if (item.case_id.empty() || item.actor_id.empty() || !case_ids.insert(item.case_id).second
+            || (item.status == InvestigationCaseStatus::Open
+                && (item.closed_tick != -1 || !item.closure_reason.empty()))
+            || (item.status == InvestigationCaseStatus::Closed
+                && (item.closed_tick < item.opened_tick || item.closure_reason.empty()))) {
+            throw std::runtime_error("invalid investigation case identity or lifecycle");
+        }
+        const auto evidence_count = read_count(in);
+        std::set<std::string> roots;
+        for (std::uint32_t j = 0; j < evidence_count; ++j) {
+            InvestigationEvidence evidence;
+            evidence.root_evidence_id = read_string(in);
+            evidence.source_holder_id = read_string(in);
+            evidence.collected_by_id = read_string(in);
+            const auto tick = read_u64(in);
+            if (tick > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+                throw std::runtime_error("investigation evidence tick out of range");
+            evidence.collected_tick = static_cast<std::int64_t>(tick);
+            evidence.confidence = read_double(in);
+            if (evidence.root_evidence_id.empty() || evidence.source_holder_id.empty()
+                || evidence.collected_by_id.empty() || evidence.collected_tick < item.opened_tick
+                || evidence.confidence < 0.0 || evidence.confidence > 1.0
+                || !roots.insert(evidence.root_evidence_id).second)
+                throw std::runtime_error("invalid or duplicate collected investigation evidence");
+            item.evidence.push_back(std::move(evidence));
+        }
+        const auto journal_count = read_count(in);
+        std::int64_t previous_tick = -1;
+        for (std::uint32_t j = 0; j < journal_count; ++j) {
+            InvestigationJournalEntry entry;
+            entry.sequence = read_u64(in);
+            entry.kind = read_enum<InvestigationJournalKind>(in, 4U, "investigation journal kind");
+            const auto tick = read_u64(in);
+            if (tick > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+                throw std::runtime_error("investigation journal tick out of range");
+            entry.tick = static_cast<std::int64_t>(tick);
+            entry.actor_id = read_string(in);
+            entry.subject_id = read_string(in);
+            entry.evidence_root_id = read_string(in);
+            entry.reason = read_string(in);
+            if (entry.sequence != j || entry.tick < item.opened_tick
+                || entry.tick < previous_tick || entry.actor_id.empty())
+                throw std::runtime_error("invalid investigation journal ordering");
+            previous_tick = entry.tick;
+            item.journal.push_back(std::move(entry));
+        }
+        const auto event = std::find_if(state.ongoing_events.begin(), state.ongoing_events.end(),
+            [&item](const OngoingEvent& candidate) { return candidate.event_id == item.case_id; });
+        if (event == state.ongoing_events.end() || event->actor_id != item.actor_id)
+            throw std::runtime_error("investigation case does not match an authoritative world event");
+        state.investigation_cases.push_back(std::move(item));
+    }
+}
+
 } // namespace
 
 void save_world(const SimulationWorld& world, std::ostream& output) {
-    output.write(kMagicV12.data(), static_cast<std::streamsize>(kMagicV12.size()));
+    output.write(kMagicV13.data(), static_cast<std::streamsize>(kMagicV13.size()));
     if (!output) throw std::runtime_error("failed writing world snapshot header");
     write_u32(output, kWorldSaveVersion);
     write_double(output, world.total_hours());
@@ -784,6 +910,7 @@ void save_world(const SimulationWorld& world, std::ostream& output) {
     for (const FixerNetwork& network : world.fixer_networks()) write_network(output, network);
     write_life_state(output, world.life_system());
     write_information_ledger(output, world.information_ledger());
+    write_investigation_cases(output, world.state());
 }
 
 SimulationWorld load_world(std::istream& input) {
@@ -798,13 +925,14 @@ SimulationWorld load_world(std::istream& input) {
     const bool is_v10 = magic == kMagicV10;
     const bool is_v11 = magic == kMagicV11;
     const bool is_v12 = magic == kMagicV12;
-    if (!is_v5 && !is_v6 && !is_v7 && !is_v8 && !is_v9 && !is_v10 && !is_v11 && !is_v12) throw std::runtime_error("invalid world snapshot magic");
+    const bool is_v13 = magic == kMagicV13;
+    if (!is_v5 && !is_v6 && !is_v7 && !is_v8 && !is_v9 && !is_v10 && !is_v11 && !is_v12 && !is_v13) throw std::runtime_error("invalid world snapshot magic");
     const std::uint32_t version = read_u32(input);
     if ((version == 5U && !is_v5) || (version == 6U && !is_v6)
         || (version == 7U && !is_v7) || (version == 8U && !is_v8)
-        || (version == 9U && !is_v9) || (version == 10U && !is_v10) || (version == 11U && !is_v11) || (version == 12U && !is_v12)
+        || (version == 9U && !is_v9) || (version == 10U && !is_v10) || (version == 11U && !is_v11) || (version == 12U && !is_v12) || (version == 13U && !is_v13)
         || (version != 5U && version != 6U && version != 7U && version != 8U
-            && version != 9U && version != 10U && version != 11U && version != 12U)) {
+            && version != 9U && version != 10U && version != 11U && version != 12U && version != 13U)) {
         throw std::runtime_error("unsupported world snapshot version");
     }
 
@@ -825,6 +953,7 @@ SimulationWorld load_world(std::istream& input) {
     world.fixer_networks() = std::move(fixer_networks);
     if (version >= 6U) read_life_state(input, world.life_system(), version);
     if (version >= 12U) read_information_ledger(input, world.information_ledger());
+    if (version >= 13U) read_investigation_cases(input, world.state());
     return world;
 }
 
