@@ -75,3 +75,10 @@ case = cases.close_case(
 ```
 
 The case journal is a separate persisted component: restore the authoritative `WorldEventLedger` first, then restore with `InvestigationCaseLedger.from_json(payload, events)`. `build_criminal_file(case_id)` derives charges only from collected roots and freezes their confidence at collection time, so later NPC memory decay cannot erase evidence already secured. No existing world-event or NPC snapshot schema is changed.
+
+
+## C++ world-save integration
+
+The portable C++ world model now carries the same durable case projection: incident ID, attributed actor, investigator, identified suspect, open/closed state, opening and closure ticks, closure reason, collected evidence provenance, and an ordered immutable journal. World snapshot schema 13 persists this projection after the information ledger. Schemas 5–12 remain readable; they restore with an empty case collection, while schema 13 validates that each case still refers to an authoritative event with the same actor.
+
+The C++ persistence boundary rejects duplicate case IDs, duplicate evidence roots, invalid confidence values, missing provenance, inconsistent closure state, non-monotonic journal ticks, and cases detached from their source event. This commit establishes durable C++ storage and round-trip coverage; lifecycle mutation APIs and cross-language journal interchange remain separate integration work.
