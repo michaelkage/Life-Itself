@@ -8,6 +8,7 @@
 #include <istream>
 #include <limits>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
