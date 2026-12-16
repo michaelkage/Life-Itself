@@ -250,6 +250,6 @@ struct WorldState {
     std::vector<Business> businesses{};
     std::vector<HousingUnit> housing_units{};
     std::vector<InvestigationCase> investigation_cases{};
-}
+};
 
 } // namespace simreality
