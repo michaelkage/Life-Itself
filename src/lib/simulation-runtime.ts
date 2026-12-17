@@ -70,7 +70,10 @@ function isWorldSnapshot(value: unknown): value is WorldSnapshot {
   const districtIds = value.districts.map((district) => (district as Record<string, unknown>).id);
   const eventIds = value.recentEvents.map((event) => (event as Record<string, unknown>).id);
   if (new Set(districtIds).size !== districtIds.length || new Set(eventIds).size !== eventIds.length) return false;
-  if (value.recentEvents.some((event) => (event as Record<string, unknown>).tick as number > (value.clock as Record<string, unknown>).tick as number)) return false;
+  const clockTick = (value.clock as Record<string, unknown>).tick;
+  if (typeof clockTick !== 'number') return false;
+  const eventTicks = value.recentEvents.map((event) => (event as Record<string, unknown>).tick as number);
+  if (eventTicks.some((tick) => tick > clockTick)) return false;
   return true;
 }
 
