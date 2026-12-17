@@ -1075,3 +1075,22 @@ __all__ += [
     "IdempotencyConflict", "LeasedCommand", "LeaseLost", "NotFound",
     "QueueError", "RevisionConflict", "SQLiteCommandQueue", "validate_command",
 ]
+
+
+# Authenticated campaign HTTP transport and durable command execution worker.
+from .http_api import RuntimeSession, SimulationHttpApplication
+from .runtime_worker import (
+    CommandExecution, CommandExecutionError, SimulationCommandWorker,
+)
+from .runtime_command_queue import (
+    CommandAcknowledgement, CommandRecord, Forbidden, IdempotencyConflict,
+    LeaseLost, LeasedCommand, NotFound, QueueError, RevisionConflict,
+    SQLiteCommandQueue, validate_command,
+)
+__all__ += [
+    "RuntimeSession", "SimulationHttpApplication",
+    "CommandExecution", "CommandExecutionError", "SimulationCommandWorker",
+    "CommandAcknowledgement", "CommandRecord", "Forbidden", "IdempotencyConflict",
+    "LeaseLost", "LeasedCommand", "NotFound", "QueueError", "RevisionConflict",
+    "SQLiteCommandQueue", "validate_command",
+]
