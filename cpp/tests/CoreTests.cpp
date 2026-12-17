@@ -599,6 +599,32 @@ int main() {
     assert(world.state().npcs[1].personal_stress > world.state().npcs[0].personal_stress);
     assert(world.state().npcs[0].memories.front().root_evidence_id
         != world.state().npcs[1].memories.front().root_evidence_id);
+    NPC investigator_npc;
+    investigator_npc.entity_id = "officer-1";
+    investigator_npc.district_id = "D1";
+    world.state().npcs.push_back(investigator_npc);
+    const auto& opened_case = world.open_investigation_case(
+        world.state().ongoing_events.front().event_id, 0);
+    assert(opened_case.status == InvestigationCaseStatus::Open);
+    (void)world.assign_investigator(opened_case.case_id, "officer-1", "officer-1", 1);
+    const std::string original_root = world.state().npcs[0].memories.front().root_evidence_id;
+    (void)world.collect_investigation_evidence(
+        opened_case.case_id, "speaker", original_root, "officer-1", 2);
+    assert(world.state().investigation_cases.front().evidence.size() == 1U);
+    (void)world.identify_investigation_suspect(
+        opened_case.case_id, "player", "officer-1", 3);
+    const auto& closed_case = world.close_investigation_case(
+        opened_case.case_id, "officer-1", "referred for prosecution", 4);
+    assert(closed_case.status == InvestigationCaseStatus::Closed);
+    assert(closed_case.suspect_id == "player");
+    assert(closed_case.journal.size() == 5U);
+    bool rejected_closed_case_mutation = false;
+    try {
+        (void)world.assign_investigator(opened_case.case_id, "officer-1", "officer-1", 5);
+    } catch (const std::logic_error&) {
+        rejected_closed_case_mutation = true;
+    }
+    assert(rejected_closed_case_mutation);
     const Conversation world_conversation = world.talk("listener", "speaker");
     assert(world_conversation.transferred.size() == 1);
     assert(world.state().npcs[1].memories.size() == 2);
