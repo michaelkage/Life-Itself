@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cctype>
 #include <cstdint>
 #include <istream>
 #include <limits>
@@ -15,6 +16,13 @@
 
 namespace simreality {
 namespace {
+
+bool has_non_whitespace(const std::string& value) {
+    return std::any_of(value.begin(), value.end(), [](unsigned char character) {
+        return std::isspace(character) == 0;
+    });
+}
+
 constexpr std::array<char, 8> kMagicV5{{'S', 'R', 'E', 'C', 'O', 'R', 'E', '5'}};
 constexpr std::array<char, 8> kMagicV6{{'S', 'R', 'E', 'C', 'O', 'R', 'E', '6'}};
 constexpr std::array<char, 8> kMagicV7{{'S', 'R', 'E', 'C', 'O', 'R', 'E', '7'}};
@@ -808,7 +816,7 @@ void validate_investigation_journal_projection(
                 fail();
                 break;
             case InvestigationJournalKind::Assigned:
-                if (entry.actor_id.empty() || entry.subject_id.empty()
+                if (!has_non_whitespace(entry.actor_id) || !has_non_whitespace(entry.subject_id)
                     || entry.entry_id != "case:" + item.case_id + ":assign:"
                         + std::to_string(entry.tick) + ":" + entry.subject_id
                     || (!investigator_id.empty() && entry.actor_id != investigator_id)
@@ -816,7 +824,7 @@ void validate_investigation_journal_projection(
                 investigator_id = entry.subject_id;
                 break;
             case InvestigationJournalKind::EvidenceCollected: {
-                if (investigator_id.empty() || entry.actor_id != investigator_id
+                if (!has_non_whitespace(investigator_id) || entry.actor_id != investigator_id
                     || !allowed_roots.contains(entry.evidence_root_id)
                     || !collected_roots.insert(entry.evidence_root_id).second
                     || entry.entry_id != "case:" + item.case_id + ":evidence:" + entry.evidence_root_id) fail();
@@ -833,7 +841,7 @@ void validate_investigation_journal_projection(
                 break;
             }
             case InvestigationJournalKind::SuspectIdentified:
-                if (investigator_id.empty() || entry.actor_id != investigator_id
+                if (!has_non_whitespace(investigator_id) || entry.actor_id != investigator_id
                     || entry.subject_id != event.actor_id || collected_roots.empty()
                     || entry.entry_id != "case:" + item.case_id + ":suspect:"
                         + std::to_string(entry.tick) + ":" + entry.subject_id) fail();
@@ -841,7 +849,7 @@ void validate_investigation_journal_projection(
                 break;
             case InvestigationJournalKind::Closed:
                 if (investigator_id.empty() || entry.actor_id != investigator_id
-                    || entry.reason.empty()
+                    || !has_non_whitespace(entry.reason)
                     || entry.entry_id != "case:" + item.case_id + ":closed:"
                         + std::to_string(entry.tick)) fail();
                 closed = true;
@@ -922,22 +930,22 @@ void write_investigation_cases(std::ostream& out, const WorldState& state) {
                         && entry.confidence == 0.0;
                     break;
                 case InvestigationJournalKind::Assigned:
-                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                    payload_valid = has_non_whitespace(entry.actor_id) && has_non_whitespace(entry.subject_id)
                         && entry.evidence_root_id.empty() && entry.reason.empty()
                         && entry.confidence == 0.0;
                     break;
                 case InvestigationJournalKind::EvidenceCollected:
-                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                    payload_valid = has_non_whitespace(entry.actor_id) && has_non_whitespace(entry.subject_id)
                         && !entry.evidence_root_id.empty() && entry.reason.empty()
                         && confidence_valid;
                     break;
                 case InvestigationJournalKind::SuspectIdentified:
-                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                    payload_valid = has_non_whitespace(entry.actor_id) && has_non_whitespace(entry.subject_id)
                         && entry.evidence_root_id.empty() && entry.reason.empty()
                         && entry.confidence == 0.0;
                     break;
                 case InvestigationJournalKind::Closed:
-                    payload_valid = !entry.actor_id.empty() && entry.subject_id.empty()
+                    payload_valid = has_non_whitespace(entry.actor_id) && entry.subject_id.empty()
                         && entry.evidence_root_id.empty() && !entry.reason.empty()
                         && entry.confidence == 0.0;
                     break;
