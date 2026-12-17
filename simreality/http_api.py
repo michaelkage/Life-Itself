@@ -90,6 +90,8 @@ class SimulationHttpApplication:
                 existing = {name.lower() for name, _ in response_headers}
                 if "access-control-allow-origin" not in existing:
                     response_headers.extend(self._cors_headers(normalized_origin))
+            if exc_info is None:
+                return raw_start_response(status, response_headers)
             return raw_start_response(status, response_headers, exc_info)
 
         start_response = start_response_with_cors
