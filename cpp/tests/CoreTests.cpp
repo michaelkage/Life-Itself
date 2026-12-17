@@ -626,6 +626,12 @@ int main() {
     }
     assert(rejected_invented_root);
     assert(world.state().investigation_cases.front().evidence.size() == 1U);
+    const auto& collected_journal_entry = world.state().investigation_cases.front().journal.back();
+    assert(collected_journal_entry.kind == InvestigationJournalKind::EvidenceCollected);
+    assert(collected_journal_entry.entry_id
+        == "case:" + opened_case.case_id + ":evidence:" + original_root);
+    assert(std::abs(collected_journal_entry.confidence
+        - world.state().investigation_cases.front().evidence.front().confidence) < 1e-9);
     (void)world.identify_investigation_suspect(
         opened_case.case_id, "player", "officer-1", 3);
     const auto& closed_case = world.close_investigation_case(
