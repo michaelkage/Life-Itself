@@ -9,6 +9,9 @@ import type {
 import { createConfiguredSimulationRuntime } from './lib/simulation-runtime';
 
 type PageId = 'overview' | 'districts' | 'society' | 'economy' | 'history' | 'campaigns';
+type SimulationCommandInput = SimulationCommand extends infer Command
+  ? Command extends { readonly commandId: string } ? Omit<Command, 'commandId'> : never
+  : never;
 
 const navigation: ReadonlyArray<{ id: PageId; label: string; icon: string }> = [
   { id: 'overview', label: 'Overview', icon: '◈' },
@@ -201,7 +204,7 @@ export function App() {
     [snapshot],
   );
 
-  const sendCommand = useCallback(async (command: Omit<SimulationCommand, 'commandId'>) => {
+  const sendCommand = useCallback(async (command: SimulationCommandInput) => {
     if (!runtime || commandBusy) return;
     setCommandBusy(true);
     setCommandError(null);
