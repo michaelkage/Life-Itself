@@ -47,6 +47,20 @@ class RuntimeCommandQueueTests(unittest.TestCase):
         self.assertEqual(current.attempt,2)
         with self.assertRaises(LeaseLost): self.queue.complete(old,new_revision=1,snapshot={"tick":1})
         self.queue.complete(current,new_revision=1,snapshot={"tick":1})
+    def test_campaign_commands_are_serialized_without_blocking_other_campaigns(self):
+        self.queue.create_campaign("campaign-b","owner",{"tick":0})
+        self.queue.enqueue("owner","campaign-a",self.command("a-1"))
+        self.queue.enqueue("owner","campaign-a",self.command("a-2"))
+        self.queue.enqueue("owner","campaign-b",self.command("b-1"))
+        first=self.queue.claim_next("worker-a")
+        self.assertEqual(first.command_id,"a-1")
+        second=self.queue.claim_next("worker-b")
+        self.assertEqual(second.command_id,"b-1")
+        self.queue.complete(second,new_revision=1,snapshot={"tick":1})
+        self.assertEqual(self.queue.claim_next("worker-c"),None)  # campaign A is still leased
+        self.queue.complete(first,new_revision=1,snapshot={"tick":1})
+        third=self.queue.claim_next("worker-c")
+        self.assertEqual(third.command_id,"a-2")
     def test_expired_lease_cannot_commit_even_before_reclaim(self):
         self.queue.enqueue("owner","campaign-a",self.command())
         lease=self.queue.claim_next("worker",now=time.time()-10,lease_seconds=1)
