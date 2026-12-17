@@ -630,6 +630,13 @@ int main() {
     const auto& opened_case = world.open_investigation_case(
         world.state().ongoing_events.front().event_id, 0);
     assert(opened_case.status == InvestigationCaseStatus::Open);
+    bool rejected_blank_investigator = false;
+    try {
+        (void)world.assign_investigator(opened_case.case_id, "   ", "officer-1", 1);
+    } catch (const std::invalid_argument&) {
+        rejected_blank_investigator = true;
+    }
+    assert(rejected_blank_investigator);
     (void)world.assign_investigator(opened_case.case_id, "officer-1", "officer-1", 1);
     const std::string original_root = world.state().npcs[0].memories.front().root_evidence_id;
     NPCMemory relayed_evidence = world.state().npcs[0].memories.front();
@@ -655,6 +662,14 @@ int main() {
         - world.state().investigation_cases.front().evidence.front().confidence) < 1e-9);
     (void)world.identify_investigation_suspect(
         opened_case.case_id, "player", "officer-1", 3);
+    bool rejected_blank_closure_reason = false;
+    try {
+        (void)world.close_investigation_case(
+            opened_case.case_id, "officer-1", "   ", 4);
+    } catch (const std::invalid_argument&) {
+        rejected_blank_closure_reason = true;
+    }
+    assert(rejected_blank_closure_reason);
     const auto& closed_case = world.close_investigation_case(
         opened_case.case_id, "officer-1", "referred for prosecution", 4);
     assert(closed_case.status == InvestigationCaseStatus::Closed);
