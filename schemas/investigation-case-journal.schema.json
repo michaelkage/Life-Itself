@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://life-itself.dev/schemas/investigation-case-journal.schema.json",
+  "$id": "urn:life-itself:schemas:investigation-case-journal:1",
   "title": "Investigation Case Journal",
   "description": "Versioned, append-only investigation journal interchange payload. Restore the authoritative world-event ledger before replay.",
   "type": "object",
