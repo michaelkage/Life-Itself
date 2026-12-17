@@ -118,10 +118,10 @@
       "then": {
         "properties": {
           "actor_id": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "subject_id": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "root_evidence_id": {
             "const": ""
@@ -149,13 +149,13 @@
       "then": {
         "properties": {
           "actor_id": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "subject_id": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "root_evidence_id": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "reason": {
             "const": ""
@@ -177,10 +177,10 @@
       "then": {
         "properties": {
           "actor_id": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "subject_id": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "root_evidence_id": {
             "const": ""
@@ -208,7 +208,7 @@
       "then": {
         "properties": {
           "actor_id": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "subject_id": {
             "const": ""
@@ -217,7 +217,7 @@
             "const": ""
           },
           "reason": {
-            "pattern": ".*\\\\S.*"
+            "pattern": ".*\\S.*"
           },
           "confidence": {
             "const": 0
