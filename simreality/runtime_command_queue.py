@@ -51,6 +51,8 @@ def _identifier(value, name):
 def validate_command(command):
     if not isinstance(command, Mapping): raise ValueError("command must be an object")
     kind = command.get("type")
+    if not isinstance(kind, str):
+        raise ValueError("command type must be a string")
     expected = {
         "advance": {"commandId", "type", "ticks"},
         "pause": {"commandId", "type"},
