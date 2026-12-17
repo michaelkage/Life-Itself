@@ -165,6 +165,8 @@ class InvestigationCaseLedger:
             if entry.kind is InvestigationEventKind.ASSIGNED:
                 if not entry.actor_id or not entry.subject_id:
                     raise ValueError("assignment requires assigning officer and investigator IDs")
+                if not case.investigator_id and entry.actor_id != entry.subject_id:
+                    raise PermissionError("initial assignment must be self-assignment")
                 if case.investigator_id and entry.actor_id != case.investigator_id:
                     raise PermissionError("only the current investigator can reassign a case")
                 case = InvestigationCase(
