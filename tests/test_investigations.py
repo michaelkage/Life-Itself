@@ -89,7 +89,7 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         payload = self.ledger.to_json()
         with self.assertRaises(ValueError):
             InvestigationCaseLedger.from_json(
-                payload.replace('"entries":[]', '"entries":[],"extra":1'), self.events,
+                payload.replace('"schema_version":1,', '"schema_version":1,"extra":1,'), self.events,
             )
         malformed = self.ledger.to_json().replace('"reason":""', '"unexpected":""')
         with self.assertRaises(ValueError):
