@@ -149,7 +149,8 @@ class InvestigationCaseLedger:
             event_actor_id(event)
             if entry.tick < event.tick:
                 raise ValueError("case cannot open before its world event")
-            if entry.actor_id or entry.subject_id or entry.root_evidence_id or entry.reason:
+            if (entry.actor_id or entry.subject_id or entry.root_evidence_id
+                    or entry.reason or entry.confidence != 0.0):
                 raise ValueError("case-open entries cannot carry transition payloads")
             case = InvestigationCase(
                 case_id=entry.case_id, event_id=event.event_id, opened_tick=entry.tick,
@@ -165,6 +166,8 @@ class InvestigationCaseLedger:
             if entry.kind is InvestigationEventKind.ASSIGNED:
                 if not entry.actor_id.strip() or not entry.subject_id.strip():
                     raise ValueError("assignment requires non-empty assigning officer and investigator IDs")
+                if entry.root_evidence_id or entry.reason or entry.confidence != 0.0:
+                    raise ValueError("assignment entries cannot carry evidence or closure payloads")
                 if not case.investigator_id and entry.actor_id != entry.subject_id:
                     raise PermissionError("initial assignment must be self-assignment")
                 if case.investigator_id and entry.actor_id != case.investigator_id:
@@ -177,6 +180,8 @@ class InvestigationCaseLedger:
                     raise PermissionError("only the assigned investigator can collect evidence")
                 if not entry.subject_id.strip() or not entry.root_evidence_id.strip():
                     raise ValueError("evidence collection requires a non-empty source and root ID")
+                if entry.reason:
+                    raise ValueError("evidence entries cannot carry a closure reason")
                 allowed_roots = {f"{event.event_id}:{witness_id}" for witness_id in event.witnesses}
                 if entry.root_evidence_id not in allowed_roots:
                     raise ValueError("evidence root does not originate from an incident witness")
@@ -195,6 +200,8 @@ class InvestigationCaseLedger:
             elif entry.kind is InvestigationEventKind.SUSPECT_IDENTIFIED:
                 if not entry.actor_id.strip():
                     raise ValueError("suspect identification requires an investigator ID")
+                if entry.root_evidence_id or entry.reason or entry.confidence != 0.0:
+                    raise ValueError("suspect entries cannot carry evidence or closure payloads")
                 if not case.investigator_id or entry.actor_id != case.investigator_id:
                     raise PermissionError("only the assigned investigator can identify a suspect")
                 if not case.evidence:
@@ -207,6 +214,8 @@ class InvestigationCaseLedger:
             elif entry.kind is InvestigationEventKind.CLOSED:
                 if not entry.actor_id.strip():
                     raise ValueError("case closure requires an investigator ID")
+                if entry.subject_id or entry.root_evidence_id or entry.confidence != 0.0:
+                    raise ValueError("closure entries cannot carry assignment or evidence payloads")
                 if not case.investigator_id or entry.actor_id != case.investigator_id:
                     raise PermissionError("only the assigned investigator can close a case")
                 if not entry.reason.strip():
