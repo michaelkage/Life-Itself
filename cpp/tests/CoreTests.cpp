@@ -618,12 +618,6 @@ int main() {
     assert(closed_case.status == InvestigationCaseStatus::Closed);
     assert(closed_case.suspect_id == "player");
     assert(closed_case.journal.size() == 5U);
-    world.state().npcs[0].memories.front().retention = 0.0;
-    const CriminalFile secured_case_file =
-        world.build_criminal_file_from_case(opened_case.case_id);
-    assert(secured_case_file.player_id == "player");
-    assert(secured_case_file.charges.size() == 1U);
-    assert(secured_case_file.charges.front().action_tag == ActionTag::CrimeTheft);
     bool rejected_closed_case_mutation = false;
     try {
         (void)world.assign_investigator(opened_case.case_id, "officer-1", "officer-1", 5);
@@ -665,6 +659,12 @@ int main() {
     world.state().npcs.push_back(contradictor);
     const Conversation conflicting_story = world.talk("listener", "contradictor");
     assert(conflicting_story.transferred.size() == 1);
+    world.state().npcs[0].memories.front().retention = 0.0;
+    const CriminalFile secured_case_file =
+        world.build_criminal_file_from_case(opened_case.case_id);
+    assert(secured_case_file.player_id == "player");
+    assert(secured_case_file.charges.size() == 1U);
+    assert(secured_case_file.charges.front().action_tag == ActionTag::CrimeTheft);
     const NPC& belief_listener = world.state().npcs[1];
     assert(belief_listener.beliefs.size() == 2);
     assert(belief_listener.beliefs[0].confidence < first_account_confidence);
