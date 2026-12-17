@@ -1549,6 +1549,155 @@ Consequence SimulationWorld::resolve_criminal_incident(
         incident->action_tag, officer_id, incident_file);
 }
 
+const InvestigationCase& SimulationWorld::open_investigation_case(
+    const std::string& incident_id, std::int64_t tick) {
+    if (incident_id.empty() || tick < 0)
+        throw std::invalid_argument("investigation case requires an incident id and non-negative tick");
+    const auto event = std::find_if(state_.ongoing_events.begin(), state_.ongoing_events.end(),
+        [&incident_id](const OngoingEvent& candidate) { return candidate.event_id == incident_id; });
+    if (event == state_.ongoing_events.end())
+        throw std::out_of_range("incident id not found: " + incident_id);
+    switch (event->action_tag) {
+        case ActionTag::CrimeTheft:
+        case ActionTag::CrimeAssault:
+        case ActionTag::CrimeArmedAssault:
+        case ActionTag::CrimeVandalism:
+            break;
+        default:
+            throw std::invalid_argument("investigation case requires a criminal incident");
+    }
+    if (std::any_of(state_.investigation_cases.begin(), state_.investigation_cases.end(),
+        [&incident_id](const InvestigationCase& item) { return item.case_id == incident_id; }))
+        throw std::logic_error("investigation case already exists: " + incident_id);
+
+    InvestigationCase item;
+    item.case_id = incident_id;
+    item.actor_id = event->actor_id;
+    item.opened_tick = tick;
+    item.journal.push_back({0, InvestigationJournalKind::Opened, tick, "system", "", "", ""});
+    state_.investigation_cases.push_back(std::move(item));
+    return state_.investigation_cases.back();
+}
+
+const InvestigationCase& SimulationWorld::assign_investigator(
+    const std::string& case_id, const EntityId& investigator_id,
+    const EntityId& assigned_by_id, std::int64_t tick) {
+    const auto item = std::find_if(state_.investigation_cases.begin(), state_.investigation_cases.end(),
+        [&case_id](const InvestigationCase& candidate) { return candidate.case_id == case_id; });
+    if (item == state_.investigation_cases.end())
+        throw std::out_of_range("investigation case not found: " + case_id);
+    if (item->status != InvestigationCaseStatus::Open)
+        throw std::logic_error("closed investigation cases are immutable");
+    if (investigator_id.empty() || assigned_by_id.empty() || tick < item->opened_tick)
+        throw std::invalid_argument("investigator assignment identity or tick is invalid");
+    (void)find_npc(investigator_id);
+    if (item->investigator_id.empty()) {
+        if (assigned_by_id != investigator_id)
+            throw std::invalid_argument("initial investigator assignment must be self-assigned");
+    } else if (assigned_by_id != item->investigator_id) {
+        throw std::invalid_argument("only the assigned investigator may reassign a case");
+    }
+    if (!item->journal.empty() && tick < item->journal.back().tick)
+        throw std::invalid_argument("investigation journal ticks must be monotonic");
+    item->investigator_id = investigator_id;
+    item->journal.push_back({item->journal.size(), InvestigationJournalKind::Assigned,
+        tick, assigned_by_id, investigator_id, "", ""});
+    return *item;
+}
+
+const InvestigationCase& SimulationWorld::collect_investigation_evidence(
+    const std::string& case_id, const EntityId& source_holder_id,
+    const std::string& root_evidence_id, const EntityId& collected_by_id,
+    std::int64_t tick) {
+    const auto item = std::find_if(state_.investigation_cases.begin(), state_.investigation_cases.end(),
+        [&case_id](const InvestigationCase& candidate) { return candidate.case_id == case_id; });
+    if (item == state_.investigation_cases.end())
+        throw std::out_of_range("investigation case not found: " + case_id);
+    if (item->status != InvestigationCaseStatus::Open)
+        throw std::logic_error("closed investigation cases are immutable");
+    if (item->investigator_id.empty() || collected_by_id != item->investigator_id)
+        throw std::invalid_argument("only the assigned investigator may collect evidence");
+    if (source_holder_id.empty() || root_evidence_id.empty() || tick < item->opened_tick)
+        throw std::invalid_argument("evidence provenance or collection tick is invalid");
+    (void)find_npc(collected_by_id);
+    const auto event = std::find_if(state_.ongoing_events.begin(), state_.ongoing_events.end(),
+        [&case_id](const OngoingEvent& candidate) { return candidate.event_id == case_id; });
+    if (event == state_.ongoing_events.end() || event->actor_id != item->actor_id)
+        throw std::logic_error("investigation case lost its authoritative incident");
+    if (std::any_of(item->evidence.begin(), item->evidence.end(),
+        [&root_evidence_id](const InvestigationEvidence& evidence) {
+            return evidence.root_evidence_id == root_evidence_id;
+        }))
+        throw std::logic_error("evidence root has already been collected");
+    const auto witness = std::find_if(event->witness_ids.begin(), event->witness_ids.end(),
+        [&source_holder_id](const EntityId& witness_id) { return witness_id == source_holder_id; });
+    if (witness == event->witness_ids.end()
+        || root_evidence_id != case_id + ":" + source_holder_id)
+        throw std::invalid_argument("evidence must preserve an original incident witness root");
+    const NPC& holder = find_npc(source_holder_id);
+    const auto memory = std::find_if(holder.memories.begin(), holder.memories.end(),
+        [&event, &root_evidence_id, &source_holder_id](const NPCMemory& candidate) {
+            return candidate.witness_id == source_holder_id
+                && candidate.target_entity_id == event->actor_id
+                && candidate.action_tag == event->action_tag
+                && candidate.timestamp_hour == event->created_hour
+                && candidate.root_evidence_id == root_evidence_id
+                && candidate.is_actionable();
+        });
+    if (memory == holder.memories.end())
+        throw std::invalid_argument("source holder has no actionable memory for this incident root");
+    if (!item->journal.empty() && tick < item->journal.back().tick)
+        throw std::invalid_argument("investigation journal ticks must be monotonic");
+    item->evidence.push_back({root_evidence_id, source_holder_id, collected_by_id,
+        tick, std::clamp(memory->retention, 0.0, 1.0)});
+    item->journal.push_back({item->journal.size(), InvestigationJournalKind::EvidenceCollected,
+        tick, collected_by_id, source_holder_id, root_evidence_id, ""});
+    return *item;
+}
+
+const InvestigationCase& SimulationWorld::identify_investigation_suspect(
+    const std::string& case_id, const EntityId& suspect_id,
+    const EntityId& identified_by_id, std::int64_t tick) {
+    const auto item = std::find_if(state_.investigation_cases.begin(), state_.investigation_cases.end(),
+        [&case_id](const InvestigationCase& candidate) { return candidate.case_id == case_id; });
+    if (item == state_.investigation_cases.end())
+        throw std::out_of_range("investigation case not found: " + case_id);
+    if (item->status != InvestigationCaseStatus::Open)
+        throw std::logic_error("closed investigation cases are immutable");
+    if (item->investigator_id.empty() || identified_by_id != item->investigator_id)
+        throw std::invalid_argument("only the assigned investigator may identify a suspect");
+    if (suspect_id != item->actor_id || item->evidence.empty())
+        throw std::invalid_argument("suspect identification requires collected evidence matching the incident actor");
+    if (tick < item->opened_tick || (!item->journal.empty() && tick < item->journal.back().tick))
+        throw std::invalid_argument("investigation journal ticks must be monotonic");
+    item->suspect_id = suspect_id;
+    item->journal.push_back({item->journal.size(), InvestigationJournalKind::SuspectIdentified,
+        tick, identified_by_id, suspect_id, "", ""});
+    return *item;
+}
+
+const InvestigationCase& SimulationWorld::close_investigation_case(
+    const std::string& case_id, const EntityId& closed_by_id,
+    std::string reason, std::int64_t tick) {
+    const auto item = std::find_if(state_.investigation_cases.begin(), state_.investigation_cases.end(),
+        [&case_id](const InvestigationCase& candidate) { return candidate.case_id == case_id; });
+    if (item == state_.investigation_cases.end())
+        throw std::out_of_range("investigation case not found: " + case_id);
+    if (item->status != InvestigationCaseStatus::Open)
+        throw std::logic_error("closed investigation cases are immutable");
+    if (item->investigator_id.empty() || closed_by_id != item->investigator_id)
+        throw std::invalid_argument("only the assigned investigator may close a case");
+    if (reason.empty() || tick < item->opened_tick
+        || (!item->journal.empty() && tick < item->journal.back().tick))
+        throw std::invalid_argument("case closure reason or tick is invalid");
+    item->status = InvestigationCaseStatus::Closed;
+    item->closed_tick = tick;
+    item->closure_reason = std::move(reason);
+    item->journal.push_back({item->journal.size(), InvestigationJournalKind::Closed,
+        tick, closed_by_id, "", "", item->closure_reason});
+    return *item;
+}
+
 Negotiation SimulationWorld::approach_fixer(
     const DistrictId& district_id, const EntityId& player_id,
     const EntityId& fixer_id, double bribe, const CriminalFile* criminal_file) {
