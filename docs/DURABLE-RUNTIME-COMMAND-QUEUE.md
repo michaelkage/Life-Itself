@@ -8,7 +8,7 @@ The SQLite-backed runtime command queue is the first server-side persistence bou
 - Only members with command permission can enqueue.
 - Command IDs are unique per account and campaign. An identical retry returns the original acknowledgement; reusing the ID with a different payload raises an idempotency conflict.
 - Acceptance records the campaign revision. Acceptance means queued, not executed.
-- Workers claim commands under an immediate write transaction and receive expiring lease tokens. Expired leases can be reclaimed.
+- Workers claim commands under an immediate write transaction and receive expiring lease tokens. Only one unexpired command lease may exist per campaign, preserving world revision order while allowing different campaigns to execute concurrently. Expired leases can be reclaimed.
 - Lease tokens fence stale workers. Only the current lease holder can complete or fail a command.
 - Completing a command commits the next snapshot, revision increment, and command result in one transaction.
 - Retryable failures return to the queue; terminal failures remain failed.
