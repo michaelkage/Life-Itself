@@ -350,7 +350,10 @@ class InvestigationCaseLedger:
     def from_json(cls, payload: str, events: WorldEventLedger) -> "InvestigationCaseLedger":
         try:
             raw = json.loads(payload)
-            if not isinstance(raw, dict) or raw.get("schema_version") != cls.SCHEMA_VERSION:
+            if (not isinstance(raw, dict)
+                    or isinstance(raw.get("schema_version"), bool)
+                    or not isinstance(raw.get("schema_version"), int)
+                    or raw.get("schema_version") != cls.SCHEMA_VERSION):
                 raise ValueError("unsupported investigation case schema version")
             if not isinstance(raw.get("entries"), list):
                 raise ValueError("investigation entries must be a list")
