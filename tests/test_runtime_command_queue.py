@@ -1,6 +1,6 @@
 """Regression tests for the durable campaign-scoped command queue."""
 import os, tempfile, time, unittest
-from simreality.runtime_command_queue import (
+from simreality import (
     SQLiteCommandQueue, Forbidden, IdempotencyConflict, LeaseLost, NotFound, RevisionConflict,
 )
 
