@@ -228,6 +228,8 @@ struct InvestigationJournalEntry {
     EntityId subject_id{};
     std::string evidence_root_id{};
     std::string reason{};
+    std::string entry_id{};
+    double confidence{0.0};
 };
 
 struct InvestigationCase {
