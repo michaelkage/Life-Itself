@@ -163,8 +163,8 @@ class InvestigationCaseLedger:
                 raise ValueError("closed cases cannot be changed")
             event = self.events.get(case.event_id)
             if entry.kind is InvestigationEventKind.ASSIGNED:
-                if not entry.actor_id or not entry.subject_id:
-                    raise ValueError("assignment requires assigning officer and investigator IDs")
+                if not entry.actor_id.strip() or not entry.subject_id.strip():
+                    raise ValueError("assignment requires non-empty assigning officer and investigator IDs")
                 if not case.investigator_id and entry.actor_id != entry.subject_id:
                     raise PermissionError("initial assignment must be self-assignment")
                 if case.investigator_id and entry.actor_id != case.investigator_id:
@@ -175,8 +175,8 @@ class InvestigationCaseLedger:
             elif entry.kind is InvestigationEventKind.EVIDENCE_COLLECTED:
                 if not case.investigator_id or entry.actor_id != case.investigator_id:
                     raise PermissionError("only the assigned investigator can collect evidence")
-                if not entry.subject_id or not entry.root_evidence_id:
-                    raise ValueError("evidence collection requires a source and root ID")
+                if not entry.subject_id.strip() or not entry.root_evidence_id.strip():
+                    raise ValueError("evidence collection requires a non-empty source and root ID")
                 allowed_roots = {f"{event.event_id}:{witness_id}" for witness_id in event.witnesses}
                 if entry.root_evidence_id not in allowed_roots:
                     raise ValueError("evidence root does not originate from an incident witness")
@@ -193,16 +193,20 @@ class InvestigationCaseLedger:
                     **{**case.__dict__, "evidence": case.evidence + (evidence,)}
                 )
             elif entry.kind is InvestigationEventKind.SUSPECT_IDENTIFIED:
+                if not entry.actor_id.strip():
+                    raise ValueError("suspect identification requires an investigator ID")
                 if not case.investigator_id or entry.actor_id != case.investigator_id:
                     raise PermissionError("only the assigned investigator can identify a suspect")
                 if not case.evidence:
                     raise ValueError("suspect identification requires collected evidence")
-                if entry.subject_id != event_actor_id(event):
+                if not entry.subject_id.strip() or entry.subject_id != event_actor_id(event):
                     raise ValueError("suspect does not match the incident evidence subject")
                 case = InvestigationCase(
                     **{**case.__dict__, "suspect_id": entry.subject_id}
                 )
             elif entry.kind is InvestigationEventKind.CLOSED:
+                if not entry.actor_id.strip():
+                    raise ValueError("case closure requires an investigator ID")
                 if not case.investigator_id or entry.actor_id != case.investigator_id:
                     raise PermissionError("only the assigned investigator can close a case")
                 if not entry.reason.strip():
