@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import unittest
 
 from simreality import (
@@ -74,6 +76,25 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         observed.retention = 0.1
         criminal_file = self.ledger.build_criminal_file("theft-1")
         self.assertEqual(len(criminal_file.provable_charges()), 1)
+
+
+    def test_published_json_schema_applies_transition_rules_to_entries(self):
+        schema_path = Path(__file__).resolve().parents[1] / "schemas" / "investigation-case-journal.schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        self.assertNotIn("allOf", schema)
+        entry_schema = schema["properties"]["entries"]["items"]
+        self.assertFalse(entry_schema["additionalProperties"])
+        self.assertEqual(len(entry_schema["allOf"]), 5)
+        opened_rule = next(
+            rule for rule in entry_schema["allOf"]
+            if rule.get("if", {}).get("properties", {}).get("kind", {}).get("const") == "opened"
+        )
+        self.assertEqual(
+            opened_rule["then"]["properties"]["confidence"]["const"], 0,
+        )
+        self.assertEqual(
+            opened_rule["then"]["properties"]["actor_id"]["const"], "",
+        )
 
     def test_json_rejects_boolean_schema_version(self):
         payload = self.ledger.to_json().replace('"schema_version":1', '"schema_version":true')
