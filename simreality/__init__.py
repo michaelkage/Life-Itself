@@ -1055,3 +1055,23 @@ __all__ += ["build_population_transaction_participants"]
 # Append-only provenance for claims, relays, and recipient-local investigations.
 from .information import ClaimResult, InformationClaim, InformationKind, InformationLedger, InvestigationEntry, InvestigationGroup
 __all__ += ["ClaimResult", "InformationClaim", "InformationKind", "InformationLedger", "InvestigationEntry", "InvestigationGroup"]
+
+# Durable campaign-scoped runtime command acceptance and worker leases.
+from .runtime_command_queue import (
+    CommandAcknowledgement,
+    CommandRecord,
+    Forbidden,
+    IdempotencyConflict,
+    LeasedCommand,
+    LeaseLost,
+    NotFound,
+    QueueError,
+    RevisionConflict,
+    SQLiteCommandQueue,
+    validate_command,
+)
+__all__ += [
+    "CommandAcknowledgement", "CommandRecord", "Forbidden",
+    "IdempotencyConflict", "LeasedCommand", "LeaseLost", "NotFound",
+    "QueueError", "RevisionConflict", "SQLiteCommandQueue", "validate_command",
+]
