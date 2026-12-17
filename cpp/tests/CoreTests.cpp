@@ -187,6 +187,17 @@ int main() {
         rejected_projection_tampering = true;
     }
     assert(rejected_projection_tampering);
+    case_restored.state().investigation_cases.front().investigator_id = "officer-1";
+    case_restored.state().investigation_cases.front().journal.back().entry_id = "forged-close-id";
+    std::stringstream forged_journal_save(std::ios::in | std::ios::out | std::ios::binary);
+    bool rejected_journal_identity_tampering = false;
+    try {
+        save_world(case_restored, forged_journal_save);
+    } catch (const std::invalid_argument&) {
+        rejected_journal_identity_tampering = true;
+    }
+    assert(rejected_journal_identity_tampering);
+
 
     const auto restored_frame = dual_clock_restored.advance_frame(0.5, 2.0);
     assert(restored_frame.ticks.size() == 1U);
