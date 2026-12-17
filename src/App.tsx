@@ -127,7 +127,7 @@ function DistrictList({ districts, onInspect, busy }: {
             <div className="district-name">{district.name}</div>
             <div className="district-meta">
               <span>{formatTick(district.population)} residents</span>
-              <span className={`condition condition-${district.activity}`}>{district.activity.replaceAll('_', ' ')}</span>
+              <span className={`condition condition-${district.activity}`}>{district.activity.replace(/_/g, ' ')}</span>
             </div>
           </div>
           <div className="district-condition">
@@ -197,7 +197,6 @@ export function App() {
     };
   }, []);
 
-  const active = navigation.find((item) => item.id === activePage) ?? navigation[0];
   const page = pageCopy[activePage];
   const recentEvents = useMemo(
     () => [...(snapshot?.recentEvents ?? [])].sort((a, b) => b.tick - a.tick),
@@ -217,6 +216,8 @@ export function App() {
         return;
       }
       setCommandMessage(`Command accepted at revision ${result.value.acceptedAtRevision}. Execution is reflected in a later world update.`);
+    } catch {
+      setCommandError('The simulation API could not accept the command. Check the connection and retry.');
     } finally {
       setCommandBusy(false);
     }
@@ -224,7 +225,6 @@ export function App() {
 
   const inspectDistrict = useCallback((district: DistrictSummary) => {
     void sendCommand({ type: 'inspect_entity', entityId: district.id });
-    setCommandMessage(`Requested inspection of ${district.name}.`);
   }, [sendCommand]);
 
   const connectionState = connection === 'connected' ? 'good' : connection === 'disconnected' ? 'bad' : 'warn';
