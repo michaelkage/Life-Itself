@@ -69,3 +69,26 @@ The browser adapter falls back to a stable HTTP status error when the envelope i
 ## Current implementation boundary
 
 The web application now has a validated HTTP adapter and can display connection state when configured. The repository still needs the API server, authentication/authorization policy, durable command queue, SSE publisher, and engine worker that implement this contract.
+
+
+## Implemented Python transport boundary
+
+The branch now includes a standard-library WSGI implementation in `simreality/http_api.py`:
+
+- `GET /v1/world/snapshot` reads the caller's active campaign snapshot through the campaign membership join.
+- `POST /v1/world/commands` validates the body, requires an exact matching `Idempotency-Key`, and durably enqueues the command.
+- `GET /v1/world/stream` emits complete committed snapshots as SSE events with monotonically increasing revision IDs, honors `Last-Event-ID`, and sends keep-alive comments.
+- CORS is exact-origin only, credentialed, and never uses wildcard origins. Command POSTs require an allowed `Origin`.
+- Request bodies are size-limited; unknown routes and methods receive stable error envelopes.
+
+Authentication is an explicit deployment seam, not a hard-coded or fake login. Construct `SimulationHttpApplication` with a `resolve_session(environ)` callback that validates the deployment's secure, HttpOnly session cookie and returns `RuntimeSession(account_id, campaign_id)`. The callback must reject expired, revoked, malformed, or incorrectly signed sessions. Never derive account or campaign identity from request JSON, headers supplied by the client, or query parameters.
+
+The WSGI application does not issue sessions, implement account registration, or replace an identity provider. Deploy it behind TLS and a production WSGI server. Configure the exact browser origin in `allowed_origins`. For cross-site cookies, the identity provider and browser deployment must use an appropriate `SameSite=None; Secure; HttpOnly` policy and CSRF protections; same-site deployments should prefer stricter cookie policy.
+
+## Command worker boundary
+
+`simreality/runtime_worker.py` provides `SimulationCommandWorker`. It claims fenced leases, loads the latest committed snapshot, invokes an injected authoritative executor, verifies campaign identity and the next revision, and atomically commits the new snapshot and command result through the SQLite queue.
+
+The executor must be deterministic for a given campaign state and command, and must not publish external side effects before the queue commit. Its returned snapshot must be the complete authoritative state required to resume the campaign, not merely a dashboard projection. If the domain engine stores state outside this snapshot, the host must provide a transaction/outbox integration before treating the service as production-authoritative. Unknown exceptions are terminal by default to avoid unsafe blind retries; explicitly classified retryable failures are retried up to the configured attempt limit.
+
+The HTTP transport and worker are tested independently. They are not yet wired to a concrete full-world engine executor, identity provider, deployment entry point, or production database topology. SQLite is a single-host durable queue suitable for development and a constrained single-node deployment; multi-node production requires a shared transactional database and an operational backup/restore plan.
