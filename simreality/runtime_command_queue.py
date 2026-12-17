@@ -1,6 +1,7 @@
 """Durable campaign-scoped command acceptance and worker leasing."""
 from __future__ import annotations
 from dataclasses import dataclass
+from contextlib import contextmanager
 import hashlib, json, math, os, sqlite3, time, uuid
 from typing import Any, Mapping
 
@@ -88,8 +89,16 @@ class SQLiteCommandQueue:
         db.execute("PRAGMA foreign_keys = ON")
         return db
 
+    @contextmanager
+    def _connection(self):
+        db = self._connect()
+        try:
+            yield db
+        finally:
+            db.close()
+
     def initialize(self):
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS runtime_campaigns (
@@ -123,7 +132,7 @@ class SQLiteCommandQueue:
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0: raise ValueError("revision must be a non-negative integer")
         if not isinstance(initial_snapshot, Mapping): raise ValueError("initial_snapshot must be an object")
         snapshot_json, now = _json(dict(initial_snapshot)), time.time()
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute("INSERT INTO runtime_campaigns VALUES(?,?,?,?,?)", (campaign_id, owner_id, revision, snapshot_json, now))
