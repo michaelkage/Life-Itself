@@ -143,7 +143,7 @@ class SQLiteCommandQueue:
     def set_member_permission(self, campaign_id, owner_id, account_id, *, can_command):
         _identifier(campaign_id, "campaign_id"); _identifier(owner_id, "owner_id"); _identifier(account_id, "account_id")
         if not isinstance(can_command, bool): raise ValueError("can_command must be a boolean")
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 campaign = db.execute("SELECT owner_id FROM runtime_campaigns WHERE campaign_id=?", (campaign_id,)).fetchone()
@@ -159,7 +159,7 @@ class SQLiteCommandQueue:
         _identifier(account_id, "account_id"); _identifier(campaign_id, "campaign_id")
         payload = validate_command(command); encoded = _json(payload)
         digest, now = hashlib.sha256(encoded.encode()).hexdigest(), time.time()
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 campaign = db.execute("""SELECT c.revision,m.can_command FROM runtime_campaigns c
@@ -189,7 +189,7 @@ class SQLiteCommandQueue:
             raise ValueError("lease_seconds must be finite and positive")
         instant = time.time() if now is None else now
         if isinstance(instant, bool) or not isinstance(instant, (int,float)) or not math.isfinite(instant): raise ValueError("now must be a finite timestamp")
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 row = db.execute("""SELECT * FROM runtime_commands WHERE status='queued'
@@ -208,7 +208,7 @@ class SQLiteCommandQueue:
         if isinstance(new_revision, bool) or not isinstance(new_revision, int) or new_revision < 0: raise ValueError("new_revision must be a non-negative integer")
         if not isinstance(snapshot, Mapping) or (result is not None and not isinstance(result, Mapping)): raise ValueError("snapshot and result must be objects")
         snapshot_json, result_json, now = _json(dict(snapshot)), _json(dict(result or {})), time.time()
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 command = db.execute("""SELECT status,lease_token,lease_expires_at FROM runtime_commands
@@ -230,7 +230,7 @@ class SQLiteCommandQueue:
         if not isinstance(lease, LeasedCommand) or not isinstance(error, Mapping): raise ValueError("lease and error object are required")
         if not isinstance(retryable, bool): raise ValueError("retryable must be a boolean")
         encoded, now = _json(dict(error)), time.time()
-        with self._connect() as db:
+        with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 cursor = db.execute("""UPDATE runtime_commands SET status=?,lease_token=NULL,lease_expires_at=NULL,
@@ -242,7 +242,7 @@ class SQLiteCommandQueue:
             except BaseException: db.rollback(); raise
 
     def get_snapshot(self, account_id, campaign_id):
-        with self._connect() as db:
+        with self._connection() as db:
             row = db.execute("""SELECT c.revision,c.snapshot_json FROM runtime_campaigns c
                 JOIN runtime_campaign_members m ON m.campaign_id=c.campaign_id
                 WHERE c.campaign_id=? AND m.account_id=?""", (campaign_id,account_id)).fetchone()
@@ -250,7 +250,7 @@ class SQLiteCommandQueue:
         return row["revision"], json.loads(row["snapshot_json"])
 
     def get_command(self, account_id, campaign_id, command_id):
-        with self._connect() as db:
+        with self._connection() as db:
             row = db.execute("""SELECT q.command_id,q.campaign_id,q.status,q.accepted_at_revision,q.attempt,q.result_json,q.error_json
                 FROM runtime_commands q JOIN runtime_campaign_members m ON m.campaign_id=q.campaign_id AND m.account_id=q.account_id
                 WHERE q.account_id=? AND q.campaign_id=? AND q.command_id=?""",
