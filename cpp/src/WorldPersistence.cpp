@@ -809,7 +809,8 @@ void write_investigation_cases(std::ostream& out, const WorldState& state) {
             if (evidence.root_evidence_id.empty() || evidence.source_holder_id.empty()
                 || evidence.collected_by_id.empty() || evidence.collected_tick < item.opened_tick
                 || !std::isfinite(evidence.confidence) || evidence.confidence < 0.0
-                || evidence.confidence > 1.0 || !roots.insert(evidence.root_evidence_id).second\n                || !original_roots.contains(evidence.root_evidence_id)) {
+                || evidence.confidence > 1.0 || !roots.insert(evidence.root_evidence_id).second
+                || !original_roots.contains(evidence.root_evidence_id)) {
                 throw std::invalid_argument("invalid or duplicate collected investigation evidence");
             }
             write_string(out, evidence.root_evidence_id);
