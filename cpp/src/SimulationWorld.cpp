@@ -1655,16 +1655,17 @@ const InvestigationCase& SimulationWorld::collect_investigation_evidence(
             return evidence.root_evidence_id == root_evidence_id;
         }))
         throw std::logic_error("evidence root has already been collected");
-    const auto witness = std::find_if(event->witness_ids.begin(), event->witness_ids.end(),
-        [&source_holder_id](const EntityId& witness_id) { return witness_id == source_holder_id; });
-    if (witness == event->witness_ids.end()
-        || root_evidence_id != case_id + ":" + source_holder_id)
+    const bool original_root = std::any_of(
+        event->witness_ids.begin(), event->witness_ids.end(),
+        [&case_id, &root_evidence_id](const EntityId& witness_id) {
+            return root_evidence_id == case_id + ":" + witness_id;
+        });
+    if (!original_root)
         throw std::invalid_argument("evidence must preserve an original incident witness root");
     const NPC& holder = find_npc(source_holder_id);
     const auto memory = std::find_if(holder.memories.begin(), holder.memories.end(),
-        [&event, &root_evidence_id, &source_holder_id](const NPCMemory& candidate) {
-            return candidate.witness_id == source_holder_id
-                && candidate.target_entity_id == event->actor_id
+        [&event, &root_evidence_id](const NPCMemory& candidate) {
+            return candidate.target_entity_id == event->actor_id
                 && candidate.action_tag == event->action_tag
                 && candidate.timestamp_hour == event->created_hour
                 && candidate.root_evidence_id == root_evidence_id
