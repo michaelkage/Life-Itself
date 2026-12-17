@@ -92,3 +92,17 @@ Every transition appends a monotonically sequenced journal record using caller-s
 
 
 `SimulationWorld::build_criminal_file_from_case(case_id)` converts only formally collected case evidence into a `CriminalFile`. It reconstructs immutable evidence memories from the collection-time confidence and original root IDs, rather than rereading mutable NPC memories. Later memory decay therefore cannot remove secured evidence, and gossip copies cannot create corroboration because duplicate roots are rejected at collection. The returned file is caller-owned; retain it for the full lifetime of any `Arrest` that references it.
+
+## Canonical Python case-journal interchange format
+
+The standalone case-ledger interchange document is UTF-8 JSON with exactly two top-level members: `schema_version` (integer `1`) and `entries` (an ordered array). Each entry has exactly these members:
+
+- `entry_id`, `case_id`: non-empty stable strings; `entry_id` is idempotency identity.
+- `tick`: non-negative integer simulation tick.
+- `kind`: one of `opened`, `assigned`, `evidence_collected`, `suspect_identified`, `closed`.
+- `actor_id`, `subject_id`, `root_evidence_id`, `reason`: strings; unused transition fields are serialized as empty strings.
+- `confidence`: finite number in the inclusive range 0–1; unused transition fields are serialized as `0.0`.
+
+Canonical serialization sorts object keys and uses compact separators. Import rejects duplicate JSON keys, unknown or missing members, invalid scalar types, unsupported schema versions, duplicate transition IDs with conflicting content, non-monotonic per-case ticks, invalid ownership transitions, and evidence that is not rooted in an original incident witness. Consumers must restore the authoritative event ledger before replaying entries; journal replay never treats an event ID or evidence root supplied by the payload as authoritative.
+
+This standalone Python interchange format is distinct from the C++ binary world-snapshot schema 13. The binary snapshot remains the authoritative C++ persistence container; a JSON bridge between the two formats must preserve the same event identity, transition ordering, and evidence provenance rather than treating binary snapshot bytes as JSON.
