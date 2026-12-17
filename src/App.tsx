@@ -1,131 +1,355 @@
-import { useEffect, useState } from 'react';
-import type { WorldSnapshot } from './types/domain-contracts';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type {
+  DistrictSummary,
+  SimulationCommand,
+  SimulationRuntimePort,
+  WorldEventSummary,
+  WorldSnapshot,
+} from './types/domain-contracts';
 import { createConfiguredSimulationRuntime } from './lib/simulation-runtime';
 
-const navigation = [
-  { id: 'overview', label: 'World overview', icon: '◈' },
-  { id: 'people', label: 'People & NPCs', icon: '♙' },
+type PageId = 'overview' | 'districts' | 'society' | 'economy' | 'history' | 'campaigns';
+
+const navigation: ReadonlyArray<{ id: PageId; label: string; icon: string }> = [
+  { id: 'overview', label: 'Overview', icon: '◈' },
   { id: 'districts', label: 'Districts', icon: '▦' },
   { id: 'society', label: 'Society', icon: '◎' },
   { id: 'economy', label: 'Economy', icon: '◇' },
-  { id: 'history', label: 'World history', icon: '◷' },
+  { id: 'history', label: 'History', icon: '◷' },
   { id: 'campaigns', label: 'Campaigns', icon: '⌂' },
 ];
 
-const activity = [
-  { icon: '↗', title: 'Autonomous runtime is not connected', detail: 'The UI is ready for the simulation adapter; no live world state is being fabricated.', time: 'SYSTEM' },
-  { icon: '♧', title: 'NPC population systems', detail: 'Psychology, goals, memory and social systems exist in the Python reference layer.', time: 'ENGINE' },
-  { icon: '▤', title: 'Persistent campaign history', detail: 'World checkpoints and archived-life continuity are implemented in the reference engine.', time: 'ENGINE' },
-  { icon: '⌘', title: 'C++ runtime integration', detail: 'Portable C++ core exists; Unreal presentation and runtime adapter remain future work.', time: 'ENGINE' },
-];
-
-const pageDescriptions: Record<string, string> = {
-  people: 'Inspect individual lives, memories, goals, relationships and current activities. Live NPC queries become available when the world-runtime API is connected.',
-  districts: 'Explore district conditions, infrastructure, neighborhood development and local population dynamics.',
-  society: 'Explore relationships, social networks, institutions, law, politics and the flow of information through the population.',
-  economy: 'View household finances, employment, businesses, production, markets and district-level economic conditions.',
-  history: 'Follow world events, historical consequences, campaign timelines and archived lives.',
-  campaigns: 'Create and resume campaigns, inspect archived timelines and manage persistent player-world state.',
+const pageCopy: Record<PageId, { eyebrow: string; title: string; description: string }> = {
+  overview: {
+    eyebrow: 'World control center',
+    title: 'A world of its own.',
+    description: 'A persistent life simulation shaped by people, relationships, institutions and time.',
+  },
+  districts: {
+    eyebrow: 'World systems / geography',
+    title: 'Districts',
+    description: 'Inspect the districts represented in the latest authoritative world snapshot.',
+  },
+  society: {
+    eyebrow: 'World systems / people',
+    title: 'Society',
+    description: 'Population and social-system summaries exposed by the connected simulation service.',
+  },
+  economy: {
+    eyebrow: 'World systems / resources',
+    title: 'Economy',
+    description: 'Economic telemetry will appear here when the simulation API exposes its domain projection.',
+  },
+  history: {
+    eyebrow: 'World systems / events',
+    title: 'World history',
+    description: 'Recent authoritative events, ordered by simulation tick.',
+  },
+  campaigns: {
+    eyebrow: 'World systems / persistence',
+    title: 'Campaign',
+    description: 'The currently connected campaign identity and its live simulation revision.',
+  },
 };
 
+function formatClock(snapshot: WorldSnapshot): string {
+  const hour = Math.floor(snapshot.clock.minuteOfDay / 60);
+  const minute = snapshot.clock.minuteOfDay % 60;
+  return `Day ${snapshot.clock.day} · ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function formatTick(tick: number): string {
+  return new Intl.NumberFormat().format(tick);
+}
+
+function statusLabel(connection: string): string {
+  switch (connection) {
+    case 'connected': return 'Connected';
+    case 'connecting': return 'Connecting';
+    case 'disconnected': return 'Disconnected';
+    default: return 'Not configured';
+  }
+}
+
+function StatusDot({ state }: { state: 'good' | 'warn' | 'bad' }) {
+  return <span aria-hidden="true" className={`status-dot status-${state}`} />;
+}
+
+function MetricCard({ label, value, detail }: { label: string; value: string; detail: string }) {
+  return (
+    <article className="stat-card">
+      <div className="stat-label">{label}</div>
+      <div className="stat-value">{value}</div>
+      <div className="stat-foot">{detail}</div>
+    </article>
+  );
+}
+
+function EventList({ events }: { events: readonly WorldEventSummary[] }) {
+  if (events.length === 0) {
+    return <div className="empty-state"><span>◷</span><strong>No recent events</strong><p>The connected runtime has not published any recent world events.</p></div>;
+  }
+  return (
+    <ol className="event-list">
+      {events.map((event) => (
+        <li className="event-row" key={event.id}>
+          <div className="event-marker" />
+          <div className="event-copy">
+            <div className="event-meta"><span>{event.category}</span><time>Tick {formatTick(event.tick)}</time></div>
+            <strong>{event.title}</strong>
+            <p>{event.description}</p>
+            {event.involvedEntityIds.length > 0 && (
+              <small>{event.involvedEntityIds.length} involved {event.involvedEntityIds.length === 1 ? 'entity' : 'entities'}</small>
+            )}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function DistrictList({ districts, onInspect, busy }: {
+  districts: readonly DistrictSummary[];
+  onInspect: (district: DistrictSummary) => void;
+  busy: boolean;
+}) {
+  if (districts.length === 0) {
+    return <div className="empty-state"><span>▦</span><strong>No district projection available</strong><p>The API is connected, but this snapshot contains no district records.</p></div>;
+  }
+  return (
+    <div className="district-list">
+      {districts.map((district) => (
+        <article className="district-row" key={district.id}>
+          <div className="district-main">
+            <div className="district-name">{district.name}</div>
+            <div className="district-meta">
+              <span>{formatTick(district.population)} residents</span>
+              <span className={`condition condition-${district.activity}`}>{district.activity.replaceAll('_', ' ')}</span>
+            </div>
+          </div>
+          <div className="district-condition">
+            <div className="condition-track"><span style={{ width: `${Math.round(Math.max(0, Math.min(1, district.condition)) * 100)}%` }} /></div>
+            <small>Condition {Math.round(district.condition * 100)}%</small>
+          </div>
+          <button className="quiet-button" disabled={busy} onClick={() => onInspect(district)}>Inspect</button>
+        </article>
+      ))}
+    </div>
+  );
+}
+
 export function App() {
-  const [activePage, setActivePage] = useState('overview');
+  const [activePage, setActivePage] = useState<PageId>('overview');
   const [connection, setConnection] = useState<'unconfigured' | 'connecting' | 'connected' | 'disconnected'>('unconfigured');
   const [snapshot, setSnapshot] = useState<WorldSnapshot | null>(null);
+  const [runtime, setRuntime] = useState<SimulationRuntimePort | null>(null);
+  const [commandBusy, setCommandBusy] = useState(false);
+  const [commandMessage, setCommandMessage] = useState<string | null>(null);
+  const [commandError, setCommandError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
   useEffect(() => {
-    const runtime = createConfiguredSimulationRuntime();
-    if (!runtime) return;
+    const configuredRuntime = createConfiguredSimulationRuntime();
+    if (!configuredRuntime) {
+      setConnection('unconfigured');
+      return;
+    }
+
     let mounted = true;
+    setRuntime(configuredRuntime);
     setConnection('connecting');
-    void runtime.getWorldSnapshot().then((result) => {
+
+    const applySnapshot = (next: WorldSnapshot) => {
+      setSnapshot((current) => current && next.revision < current.revision ? current : next);
+      setLastUpdated(new Date().toISOString());
+      setConnection('connected');
+    };
+
+    const controller = new AbortController();
+    void configuredRuntime.getWorldSnapshot(controller.signal).then((result) => {
       if (!mounted) return;
       if (result.ok) {
-        setSnapshot(result.value);
-        setConnection('connected');
-      } else {
+        applySnapshot(result.value);
+        setCommandError(null);
+      } else if (result.error.code !== 'ABORTED') {
         setConnection('disconnected');
+        setCommandError(result.error.message);
       }
     });
-    const unsubscribe = runtime.subscribe((next) => {
-      if (!mounted) return;
-      setSnapshot(next);
-      setConnection('connected');
-    }, () => {
-      if (mounted) setConnection('disconnected');
-    });
+
+    const unsubscribe = configuredRuntime.subscribe(
+      (next) => { if (mounted) applySnapshot(next); },
+      (error) => {
+        if (mounted) {
+          setConnection('disconnected');
+          setCommandError(error.message);
+        }
+      },
+    );
+
     return () => {
       mounted = false;
+      controller.abort();
       unsubscribe();
     };
   }, []);
+
   const active = navigation.find((item) => item.id === activePage) ?? navigation[0];
+  const page = pageCopy[activePage];
+  const recentEvents = useMemo(
+    () => [...(snapshot?.recentEvents ?? [])].sort((a, b) => b.tick - a.tick),
+    [snapshot],
+  );
+
+  const sendCommand = useCallback(async (command: Omit<SimulationCommand, 'commandId'>) => {
+    if (!runtime || commandBusy) return;
+    setCommandBusy(true);
+    setCommandError(null);
+    setCommandMessage(null);
+    const fullCommand = { ...command, commandId: crypto.randomUUID() } as SimulationCommand;
+    try {
+      const result = await runtime.submitCommand(fullCommand);
+      if (!result.ok) {
+        setCommandError(result.error.message);
+        return;
+      }
+      setCommandMessage(`Command accepted at revision ${result.value.acceptedAtRevision}. Execution is reflected in a later world update.`);
+    } finally {
+      setCommandBusy(false);
+    }
+  }, [runtime, commandBusy]);
+
+  const inspectDistrict = useCallback((district: DistrictSummary) => {
+    void sendCommand({ type: 'inspect_entity', entityId: district.id });
+    setCommandMessage(`Requested inspection of ${district.name}.`);
+  }, [sendCommand]);
+
+  const connectionState = connection === 'connected' ? 'good' : connection === 'disconnected' ? 'bad' : 'warn';
+  const runState = snapshot?.runState ?? 'stopped';
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand">
+        <a className="brand" href="#overview" onClick={(event) => { event.preventDefault(); setActivePage('overview'); }}>
           <div className="brand-mark" aria-hidden="true">L</div>
           <div><div className="brand-name">LIFE ITSELF</div><div className="brand-sub">SIMULATED REALITY</div></div>
-        </div>
+        </a>
         <nav aria-label="Main navigation">
           <div className="nav-label">WORLD SYSTEMS</div>
           <div className="nav-list">
             {navigation.map((item) => (
-              <button key={item.id} className={`nav-item ${activePage === item.id ? 'active' : ''}`} onClick={() => setActivePage(item.id)} aria-current={activePage === item.id ? 'page' : undefined}>
+              <button key={item.id} className={`nav-item ${activePage === item.id ? 'active' : ''}`}
+                onClick={() => setActivePage(item.id)} aria-current={activePage === item.id ? 'page' : undefined}>
                 <span className="nav-icon" aria-hidden="true">{item.icon}</span>{item.label}
               </button>
             ))}
           </div>
         </nav>
         <div className="sidebar-bottom">
-          <strong>Simulation connection</strong>
-          <p><span className="status-dot" />{connection === 'connected' ? 'Simulation API connected' : connection === 'connecting' ? 'Connecting to simulation API' : connection === 'disconnected' ? 'Simulation API unavailable' : 'Reference engine only'}</p>
-          <p>{snapshot ? `World revision ${snapshot.revision} · Day ${snapshot.clock.day}` : 'Configure VITE_SIMULATION_API_URL to connect the runtime API.'}</p>
+          <div className="connection-heading"><strong>Runtime connection</strong><span className={`connection-state state-${connection}`}><StatusDot state={connectionState}/>{statusLabel(connection)}</span></div>
+          <p>{snapshot ? `Revision ${formatTick(snapshot.revision)} · ${formatClock(snapshot)}` : 'Connect the simulation API to load an authoritative world.'}</p>
+          {!runtime && <p className="config-hint">Set VITE_SIMULATION_API_URL to the trusted API origin.</p>}
         </div>
       </aside>
 
       <main className="main">
         <header className="topbar">
           <div><div className="eyebrow">SIMULATED REALITY ENGINE</div><div className="topbar-title">Persistent world management</div></div>
-          <div className="top-actions"><span className="pill">LOCAL APPLICATION PREVIEW</span><div className="avatar" aria-label="Guest profile">G</div></div>
+          <div className="top-actions">
+            <span className="pill"><StatusDot state={connectionState}/>{statusLabel(connection).toUpperCase()}</span>
+            <div className="avatar" aria-label="Guest profile">G</div>
+          </div>
         </header>
 
-        {activePage === 'overview' ? (
+        <section className="page-heading">
+          <div><div className="eyebrow">{page.eyebrow}</div><h1>{page.title}</h1><p className="subtitle">{page.description}</p></div>
+          {snapshot && <div className="date-label">{formatClock(snapshot)}<br/>REVISION {formatTick(snapshot.revision)}</div>}
+        </section>
+
+        {(commandError || commandMessage) && (
+          <div className={`notice ${commandError ? 'notice-error' : 'notice-success'}`} role={commandError ? 'alert' : 'status'}>
+            <span>{commandError ? '!' : '✓'}</span><p>{commandError ?? commandMessage}</p>
+            <button className="notice-dismiss" aria-label="Dismiss notification" onClick={() => { setCommandError(null); setCommandMessage(null); }}>×</button>
+          </div>
+        )}
+
+        {!snapshot && (
+          <section className="connection-panel">
+            <div className="connection-illustration" aria-hidden="true">◈</div>
+            <div><div className="eyebrow">{connection === 'connecting' ? 'Establishing connection' : 'Simulation data unavailable'}</div>
+              <h2>{connection === 'connecting' ? 'Connecting to the world…' : connection === 'unconfigured' ? 'Connect an authoritative simulation.' : 'The simulation service is unavailable.'}</h2>
+              <p>{connection === 'unconfigured'
+                ? 'The interface does not invent population, district or event data. Configure the API URL to display a real campaign.'
+                : connection === 'connecting'
+                  ? 'Waiting for a validated world snapshot and committed event stream.'
+                  : 'The API did not return a usable world snapshot. The interface will not substitute fabricated telemetry.'}</p>
+              {commandError && <small>{commandError}</small>}
+            </div>
+          </section>
+        )}
+
+        {snapshot && activePage === 'overview' && (
           <>
-            <section className="page-heading">
-              <div><div className="eyebrow">WORLD CONTROL CENTER</div><h1>A world of its own.</h1><p className="subtitle">A systemic life simulation where people build lives, form relationships and shape a persistent world.</p></div>
-              <div className="date-label">ENGINE STATUS · FOUNDATION</div>
+            <section className="stats-grid" aria-label="Live world metrics">
+              <MetricCard label="POPULATION" value={formatTick(snapshot.population.total)} detail={`${formatTick(snapshot.population.active)} active · ${formatTick(snapshot.population.archived)} archived`}/>
+              <MetricCard label="DISTRICTS" value={formatTick(snapshot.districts.length)} detail="In current world projection"/>
+              <MetricCard label="WORLD REVISION" value={formatTick(snapshot.revision)} detail={`Simulation tick ${formatTick(snapshot.clock.tick)}`}/>
+              <MetricCard label="SIMULATION" value={runState.toUpperCase()} detail={lastUpdated ? `Updated ${new Date(lastUpdated).toLocaleTimeString()}` : 'Awaiting updates'}/>
             </section>
-            <section className="stats-grid" aria-label="Engine capability summary">
-              <article className="stat-card"><div className="stat-label">REFERENCE SYSTEMS</div><div className="stat-value">100+</div><div className="stat-foot">Python domain modules and adapters</div></article>
-              <article className="stat-card"><div className="stat-label">CORE LANGUAGE</div><div className="stat-value">C++20</div><div className="stat-foot">Portable native simulation library</div></article>
-              <article className="stat-card"><div className="stat-label">PERSISTENCE</div><div className="stat-value">Active</div><div className="stat-foot"><em>✓</em> Versioned checkpoints and replay</div></article>
-              <article className="stat-card"><div className="stat-label">GAME PRESENTATION</div><div className="stat-value">Pending</div><div className="stat-foot">Unreal adapter not yet implemented</div></article>
+            <section className="control-panel">
+              <div><div className="eyebrow">SIMULATION CONTROLS</div><strong>{runState === 'running' ? 'World is advancing' : runState === 'paused' ? 'World is paused' : runState === 'faulted' ? 'Runtime fault reported' : 'World is stopped'}</strong><p>Commands are accepted by the API; execution is confirmed by subsequent world revisions.</p></div>
+              <div className="control-actions">
+                {runState === 'running'
+                  ? <button className="secondary-button" disabled={commandBusy || !runtime} onClick={() => void sendCommand({ type: 'pause' })}>Pause</button>
+                  : <button className="secondary-button" disabled={commandBusy || !runtime || runState === 'faulted'} onClick={() => void sendCommand({ type: 'resume' })}>Resume</button>}
+                <button className="primary-button" disabled={commandBusy || !runtime || runState === 'faulted'} onClick={() => void sendCommand({ type: 'advance', ticks: 1 })}>Advance 1 tick</button>
+                <button className="quiet-button" disabled={commandBusy || !runtime} onClick={() => void sendCommand({ type: 'advance', ticks: 24 })}>Advance 24</button>
+                <button className="quiet-button" disabled={commandBusy || !runtime} onClick={() => void sendCommand({ type: 'set_speed', multiplier: 2 })}>Set 2× speed</button>
+              </div>
             </section>
             <section className="content-grid">
               <article className="panel">
-                <div className="panel-heading"><h2>World state</h2><span>CONNECTION OVERVIEW</span></div>
-                <div className="world-preview"><div className="world-overlay"><strong><span className="status-dot" />Simulation adapter offline</strong><p>Connect the runtime to display live world telemetry.</p></div></div>
+                <div className="panel-heading"><h2>District overview</h2><button className="text-button" onClick={() => setActivePage('districts')}>View all</button></div>
+                <DistrictList districts={snapshot.districts.slice(0, 5)} onInspect={inspectDistrict} busy={commandBusy}/>
               </article>
               <article className="panel">
-                <div className="panel-heading"><h2>Engine activity</h2><span>IMPLEMENTATION STATUS</span></div>
-                <div className="activity-list">{activity.map((item) => <div className="activity" key={item.title}><div className="activity-icon">{item.icon}</div><div><strong>{item.title}</strong><small>{item.detail}</small></div><time>{item.time}</time></div>)}</div>
+                <div className="panel-heading"><h2>Recent world events</h2><button className="text-button" onClick={() => setActivePage('history')}>View history</button></div>
+                <EventList events={recentEvents.slice(0, 5)}/>
               </article>
             </section>
-            <section className="feature-grid">
-              <article className="feature-card"><div className="feature-icon">♧</div><h3>Individual lives</h3><p>Memory, personality, identity, goals and emotional development.</p></article>
-              <article className="feature-card"><div className="feature-icon">◎</div><h3>Living society</h3><p>Relationships, trust, beliefs, institutions and social consequences.</p></article>
-              <article className="feature-card"><div className="feature-icon">◷</div><h3>Persistent history</h3><p>Events, world checkpoints, archived timelines and campaign continuity.</p></article>
-            </section>
-          </>
-        ) : (
-          <>
-            <section className="page-heading"><div><div className="eyebrow">WORLD SYSTEMS / {active.label.toUpperCase()}</div><h1>{active.label}</h1><p className="subtitle">Life Itself simulation management.</p></div></section>
-            <section className="page-placeholder"><div className="eyebrow">DOMAIN INTERFACE</div><h2>{active.label} interface foundation</h2><p>{pageDescriptions[activePage] ?? 'This application section is being prepared for its domain integration.'}</p><p>It will consume versioned world snapshots and issue validated simulation commands through the application API. Until that adapter exists, this screen intentionally displays no invented simulation data.</p></section>
           </>
         )}
-        <div className="footer-note">LIFE ITSELF · SIMULATED REALITY ENGINE · APPLICATION FOUNDATION</div>
+
+        {snapshot && activePage === 'districts' && (
+          <section className="panel page-panel"><div className="panel-heading"><h2>District registry</h2><span>{snapshot.districts.length} DISTRICTS</span></div><DistrictList districts={snapshot.districts} onInspect={inspectDistrict} busy={commandBusy}/></section>
+        )}
+
+        {snapshot && activePage === 'society' && (
+          <section className="stats-grid" aria-label="Population summary">
+            <MetricCard label="TOTAL POPULATION" value={formatTick(snapshot.population.total)} detail="Entities in this campaign"/>
+            <MetricCard label="ACTIVE POPULATION" value={formatTick(snapshot.population.active)} detail="Currently active"/>
+            <MetricCard label="ARCHIVED POPULATION" value={formatTick(snapshot.population.archived)} detail="Archived entities"/>
+            <MetricCard label="DISTRICTS" value={formatTick(snapshot.districts.length)} detail="Current geographic projection"/>
+          </section>
+        )}
+
+        {snapshot && activePage === 'economy' && (
+          <section className="page-placeholder"><div className="eyebrow">ECONOMIC PROJECTION</div><h2>Economic telemetry is not in the public snapshot contract.</h2><p>The simulation API currently exposes population, districts and recent events. Household balances, wages, inventories, market prices and business ledgers must be exposed through a separately authorized economic projection before this screen can display them.</p></section>
+        )}
+
+        {snapshot && activePage === 'history' && (
+          <section className="panel page-panel"><div className="panel-heading"><h2>Recent event journal</h2><span>{recentEvents.length} EVENTS</span></div><EventList events={recentEvents}/></section>
+        )}
+
+        {snapshot && activePage === 'campaigns' && (
+          <section className="panel campaign-panel">
+            <div className="eyebrow">ACTIVE CAMPAIGN</div><h2>{snapshot.campaignId}</h2>
+            <div className="campaign-facts"><div><span>Revision</span><strong>{formatTick(snapshot.revision)}</strong></div><div><span>Simulation tick</span><strong>{formatTick(snapshot.clock.tick)}</strong></div><div><span>Clock</span><strong>{formatClock(snapshot)}</strong></div><div><span>Run state</span><strong>{snapshot.runState}</strong></div></div>
+            <p>Campaign creation, account ownership and cloud save management require the authenticated campaign service. This view displays only the campaign identity returned by the connected runtime.</p>
+          </section>
+        )}
+
+        <footer className="footer-note">LIFE ITSELF · AUTHORITATIVE WORLD DATA · SCHEMA VERSION {snapshot?.schemaVersion ?? 1}</footer>
       </main>
     </div>
   );
