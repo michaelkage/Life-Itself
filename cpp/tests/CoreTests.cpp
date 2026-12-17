@@ -150,12 +150,12 @@ int main() {
     durable_case.evidence.push_back({
         "case-incident-1:witness-1", "witness-1", "officer-1", 12, 0.92});
     durable_case.journal = {
-        {0, InvestigationJournalKind::Opened, 10, "system", "", "", ""},
-        {1, InvestigationJournalKind::Assigned, 11, "system", "officer-1", "", ""},
+        {0, InvestigationJournalKind::Opened, 10, "", "", "", "", "case:case-incident-1:opened", 0.0},
+        {1, InvestigationJournalKind::Assigned, 11, "officer-1", "officer-1", "", "", "case:case-incident-1:assign:11:officer-1", 0.0},
         {2, InvestigationJournalKind::EvidenceCollected, 12, "officer-1", "witness-1",
-            "case-incident-1:witness-1", ""},
-        {3, InvestigationJournalKind::SuspectIdentified, 13, "officer-1", "suspect-1", "", ""},
-        {4, InvestigationJournalKind::Closed, 14, "officer-1", "", "", "referred for prosecution"}
+            "case-incident-1:witness-1", "", "case:case-incident-1:evidence:case-incident-1:witness-1", 0.92},
+        {3, InvestigationJournalKind::SuspectIdentified, 13, "officer-1", "suspect-1", "", "", "case:case-incident-1:suspect:13:suspect-1", 0.0},
+        {4, InvestigationJournalKind::Closed, 14, "officer-1", "", "", "referred for prosecution", "case:case-incident-1:closed:14", 0.0}
     };
     case_state.investigation_cases.push_back(durable_case);
     SimulationWorld case_world(std::move(case_state));
@@ -175,6 +175,9 @@ int main() {
     assert(std::abs(restored_case.evidence.front().confidence - 0.92) < 1e-9);
     assert(restored_case.journal.size() == 5U);
     assert(restored_case.journal.back().kind == InvestigationJournalKind::Closed);
+    assert(restored_case.journal.front().entry_id == "case:case-incident-1:opened");
+    assert(std::abs(restored_case.journal[2].confidence - 0.92) < 1e-9);
+    assert(restored_case.journal.back().entry_id == "case:case-incident-1:closed:14");
     const auto restored_frame = dual_clock_restored.advance_frame(0.5, 2.0);
     assert(restored_frame.ticks.size() == 1U);
     assert(std::abs(dual_clock_restored.total_hours() - 2.0) < 1e-9);
