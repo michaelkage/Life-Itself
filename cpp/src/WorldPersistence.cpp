@@ -774,6 +774,92 @@ void read_information_ledger(std::istream& in, InformationLedger& ledger) {
 }
 
 
+void validate_investigation_journal_projection(
+    const InvestigationCase& item, const OngoingEvent& event) {
+    const auto fail = []() {
+        throw std::invalid_argument("investigation journal does not reproduce its case projection");
+    };
+    if (item.journal.empty()) fail();
+
+    std::set<std::string> allowed_roots;
+    for (const auto& witness : event.witness_ids)
+        allowed_roots.insert(item.case_id + ":" + witness);
+
+    const InvestigationJournalEntry& opened = item.journal.front();
+    if (opened.sequence != 0U || opened.kind != InvestigationJournalKind::Opened
+        || opened.tick != item.opened_tick
+        || opened.entry_id != "case:" + item.case_id + ":opened"
+        || !opened.actor_id.empty() || !opened.subject_id.empty()
+        || !opened.evidence_root_id.empty() || !opened.reason.empty()
+        || opened.confidence != 0.0) fail();
+
+    std::string investigator_id;
+    std::string suspect_id;
+    std::set<std::string> collected_roots;
+    std::int64_t closed_tick = -1;
+    std::string closure_reason;
+    bool closed = false;
+
+    for (std::size_t index = 1; index < item.journal.size(); ++index) {
+        const auto& entry = item.journal[index];
+        if (closed) fail();
+        switch (entry.kind) {
+            case InvestigationJournalKind::Opened:
+                fail();
+                break;
+            case InvestigationJournalKind::Assigned:
+                if (entry.actor_id.empty() || entry.subject_id.empty()
+                    || entry.entry_id != "case:" + item.case_id + ":assign:"
+                        + std::to_string(entry.tick) + ":" + entry.subject_id
+                    || (!investigator_id.empty() && entry.actor_id != investigator_id)
+                    || (investigator_id.empty() && entry.actor_id != entry.subject_id)) fail();
+                investigator_id = entry.subject_id;
+                break;
+            case InvestigationJournalKind::EvidenceCollected: {
+                if (investigator_id.empty() || entry.actor_id != investigator_id
+                    || !allowed_roots.contains(entry.evidence_root_id)
+                    || !collected_roots.insert(entry.evidence_root_id).second
+                    || entry.entry_id != "case:" + item.case_id + ":evidence:" + entry.evidence_root_id) fail();
+                const auto evidence = std::find_if(
+                    item.evidence.begin(), item.evidence.end(),
+                    [&entry](const InvestigationEvidence& candidate) {
+                        return candidate.root_evidence_id == entry.evidence_root_id;
+                    });
+                if (evidence == item.evidence.end()
+                    || evidence->source_holder_id != entry.subject_id
+                    || evidence->collected_by_id != entry.actor_id
+                    || evidence->collected_tick != entry.tick
+                    || evidence->confidence != entry.confidence) fail();
+                break;
+            }
+            case InvestigationJournalKind::SuspectIdentified:
+                if (investigator_id.empty() || entry.actor_id != investigator_id
+                    || entry.subject_id != event.actor_id || collected_roots.empty()
+                    || entry.entry_id != "case:" + item.case_id + ":suspect:"
+                        + std::to_string(entry.tick) + ":" + entry.subject_id) fail();
+                suspect_id = entry.subject_id;
+                break;
+            case InvestigationJournalKind::Closed:
+                if (investigator_id.empty() || entry.actor_id != investigator_id
+                    || entry.reason.empty()
+                    || entry.entry_id != "case:" + item.case_id + ":closed:"
+                        + std::to_string(entry.tick)) fail();
+                closed = true;
+                closed_tick = entry.tick;
+                closure_reason = entry.reason;
+                break;
+        }
+    }
+
+    if (collected_roots.size() != item.evidence.size()
+        || investigator_id != item.investigator_id
+        || suspect_id != item.suspect_id
+        || (closed ? item.status != InvestigationCaseStatus::Closed
+                   : item.status != InvestigationCaseStatus::Open)
+        || (closed ? item.closed_tick != closed_tick || item.closure_reason != closure_reason
+                   : item.closed_tick != -1 || !item.closure_reason.empty())) fail();
+}
+
 void write_investigation_cases(std::ostream& out, const WorldState& state) {
     write_count(out, state.investigation_cases.size());
     for (const auto& item : state.investigation_cases) {
@@ -793,6 +879,7 @@ void write_investigation_cases(std::ostream& out, const WorldState& state) {
                 && source_event->action_tag != ActionTag::CrimeVandalism)) {
             throw std::invalid_argument("investigation case must reference its authoritative criminal event");
         }
+        validate_investigation_journal_projection(item, *source_event);
         std::set<std::string> original_roots;
         for (const auto& witness : source_event->witness_ids)
             original_roots.insert(item.case_id + ":" + witness);
@@ -1035,6 +1122,7 @@ void read_investigation_cases(std::istream& in, WorldState& state, std::uint32_t
                 && event->action_tag != ActionTag::CrimeArmedAssault
                 && event->action_tag != ActionTag::CrimeVandalism))
             throw std::runtime_error("investigation case does not match an authoritative criminal event");
+        validate_investigation_journal_projection(item, *event);
         std::set<std::string> original_roots;
         for (const auto& witness : event->witness_ids)
             original_roots.insert(item.case_id + ":" + witness);
