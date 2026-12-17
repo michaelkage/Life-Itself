@@ -75,6 +75,23 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         criminal_file = self.ledger.build_criminal_file("theft-1")
         self.assertEqual(len(criminal_file.provable_charges()), 1)
 
+    def test_journal_rejects_blank_transition_identities(self):
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        with self.assertRaises(ValueError):
+            self.ledger.append(__import__("simreality").InvestigationJournalEntry(
+                entry_id="blank-evidence-source", case_id="theft-1", tick=12,
+                kind=InvestigationEventKind.EVIDENCE_COLLECTED,
+                actor_id="officer-7", subject_id="   ",
+                root_evidence_id="theft-1:witness-a", confidence=0.8,
+            ))
+        with self.assertRaises(ValueError):
+            self.ledger.append(__import__("simreality").InvestigationJournalEntry(
+                entry_id="blank-suspect-actor", case_id="theft-1", tick=12,
+                kind=InvestigationEventKind.SUSPECT_IDENTIFIED,
+                actor_id="   ", subject_id="player",
+            ))
+        self.assertEqual(self.ledger.get_case("theft-1").evidence, ())
+
     def test_initial_assignment_requires_self_assignment(self):
         with self.assertRaises(PermissionError):
             self.ledger.assign_investigator(
