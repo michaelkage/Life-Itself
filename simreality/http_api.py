@@ -132,6 +132,9 @@ class SimulationHttpApplication:
                 return self._respond(start_response, "411 Length Required", _error("CONTENT_LENGTH_REQUIRED", "A valid Content-Length is required."))
             if length < 1 or length > self.max_request_bytes:
                 return self._respond(start_response, "413 Content Too Large", _error("PAYLOAD_TOO_LARGE", "Command payload is empty or exceeds the configured limit."))
+            content_type = environ.get("CONTENT_TYPE", "").split(";", 1)[0].strip().lower()
+            if content_type != "application/json":
+                return self._respond(start_response, "415 Unsupported Media Type", _error("UNSUPPORTED_MEDIA_TYPE", "Command requests must use application/json."))
             try:
                 raw = environ["wsgi.input"].read(length)
                 if len(raw) != length:
