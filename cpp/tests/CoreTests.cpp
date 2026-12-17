@@ -197,6 +197,17 @@ int main() {
         rejected_journal_identity_tampering = true;
     }
     assert(rejected_journal_identity_tampering);
+    case_restored.state().investigation_cases.front().journal.back().entry_id
+        = "case:case-incident-1:closed:14";
+    case_restored.state().investigation_cases.front().journal.back().reason = "   ";
+    std::stringstream blank_reason_save(std::ios::in | std::ios::out | std::ios::binary);
+    bool rejected_blank_persisted_reason = false;
+    try {
+        save_world(case_restored, blank_reason_save);
+    } catch (const std::invalid_argument&) {
+        rejected_blank_persisted_reason = true;
+    }
+    assert(rejected_blank_persisted_reason);
 
 
     const auto restored_frame = dual_clock_restored.advance_frame(0.5, 2.0);
