@@ -1499,6 +1499,32 @@ CriminalFile SimulationWorld::build_criminal_file(
     return file_from_memories(player_id, incident_memories);
 }
 
+CriminalFile SimulationWorld::build_criminal_file_from_case(
+    const std::string& case_id) const {
+    const auto item = std::find_if(state_.investigation_cases.begin(), state_.investigation_cases.end(),
+        [&case_id](const InvestigationCase& candidate) { return candidate.case_id == case_id; });
+    if (item == state_.investigation_cases.end())
+        throw std::out_of_range("investigation case not found: " + case_id);
+    const auto event = std::find_if(state_.ongoing_events.begin(), state_.ongoing_events.end(),
+        [&case_id](const OngoingEvent& candidate) { return candidate.event_id == case_id; });
+    if (event == state_.ongoing_events.end() || event->actor_id != item->actor_id)
+        throw std::logic_error("investigation case has no matching authoritative incident");
+    std::vector<NPCMemory> secured_memories;
+    secured_memories.reserve(item->evidence.size());
+    for (const InvestigationEvidence& evidence : item->evidence) {
+        NPCMemory memory;
+        memory.witness_id = evidence.source_holder_id;
+        memory.target_entity_id = item->actor_id;
+        memory.initial_impact = evidence.confidence;
+        memory.retention = evidence.confidence;
+        memory.timestamp_hour = event->created_hour;
+        memory.action_tag = event->action_tag;
+        memory.root_evidence_id = evidence.root_evidence_id;
+        secured_memories.push_back(std::move(memory));
+    }
+    return file_from_memories(item->actor_id, secured_memories);
+}
+
 ReputationProfile SimulationWorld::reputation_in_district(
     const DistrictId& district_id, const EntityId& player_id,
     const CriminalFile* criminal_file) const {
