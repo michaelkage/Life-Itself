@@ -192,8 +192,16 @@ class SQLiteCommandQueue:
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                row = db.execute("""SELECT * FROM runtime_commands WHERE status='queued'
-                    OR (status='leased' AND lease_expires_at<=?) ORDER BY sequence LIMIT 1""", (instant,)).fetchone()
+                row = db.execute("""SELECT candidate.* FROM runtime_commands candidate
+                    WHERE (candidate.status='queued'
+                       OR (candidate.status='leased' AND candidate.lease_expires_at<=?))
+                      AND NOT EXISTS (
+                        SELECT 1 FROM runtime_commands active
+                        WHERE active.campaign_id=candidate.campaign_id
+                          AND active.status='leased' AND active.lease_expires_at>?
+                          AND active.sequence<>candidate.sequence
+                      )
+                    ORDER BY candidate.sequence LIMIT 1""", (instant, instant)).fetchone()
                 if row is None: db.commit(); return None
                 token, attempt = uuid.uuid4().hex, row["attempt"] + 1
                 db.execute("""UPDATE runtime_commands SET status='leased',lease_token=?,lease_expires_at=?,
