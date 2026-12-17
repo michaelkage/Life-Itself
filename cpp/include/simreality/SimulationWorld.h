@@ -171,6 +171,8 @@ public:
     [[nodiscard]] CriminalFile build_criminal_file(const EntityId& player_id) const;
     [[nodiscard]] CriminalFile build_criminal_file(
         const EntityId& player_id, const std::string& incident_id) const;
+    [[nodiscard]] CriminalFile build_criminal_file_from_case(
+        const std::string& case_id) const;
     [[nodiscard]] ReputationProfile reputation_in_district(
         const DistrictId& district_id, const EntityId& player_id,
         const CriminalFile* criminal_file = nullptr) const;
