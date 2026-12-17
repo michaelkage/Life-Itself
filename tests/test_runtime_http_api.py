@@ -101,6 +101,25 @@ class HttpRuntimeTests(unittest.TestCase):
         self.assertIn('"campaignId":"campaign-a"', first)
         stream.close()
 
+    def test_sse_publishes_only_a_new_committed_revision(self):
+        result, _ = self.request("/v1/world/stream")
+        stream = iter(result)
+        self.assertIn("id: 0", next(stream).decode())
+        self.queue.enqueue("account-a", self.campaign_id, {"commandId":"stream-1","type":"advance","ticks":1})
+        worker = SimulationCommandWorker(
+            self.queue, "worker-stream",
+            lambda campaign_id, revision, snapshot, command: CommandExecution(
+                dict(snapshot, revision=revision + 1,
+                     clock=dict(snapshot["clock"], tick=snapshot["clock"]["tick"] + 1)),
+                {"advancedTicks":1},
+            ),
+        )
+        self.assertTrue(worker.process_one())
+        event = next(stream).decode()
+        self.assertIn("id: 1", event)
+        self.assertIn('"tick":1', event)
+        stream.close()
+
     def test_sse_resumes_after_last_event_id(self):
         result, _ = self.request("/v1/world/stream", headers={"HTTP_LAST_EVENT_ID":"0"})
         self.assertEqual(self.status, "200 OK")
