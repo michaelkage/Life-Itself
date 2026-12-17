@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://life-itself.dev/schemas/investigation-case-journal.schema.json",
+  "title": "Investigation Case Journal",
+  "description": "Versioned, append-only investigation journal interchange payload. Restore the authoritative world-event ledger before replay.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "entries"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entry_id",
+          "case_id",
+          "tick",
+          "kind",
+          "actor_id",
+          "subject_id",
+          "root_evidence_id",
+          "confidence",
+          "reason"
+        ],
+        "properties": {
+          "entry_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "case_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kind": {
+            "enum": [
+              "opened",
+              "assigned",
+              "evidence_collected",
+              "suspect_identified",
+              "closed"
+            ]
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "subject_id": {
+            "type": "string"
+          },
+          "root_evidence_id": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
