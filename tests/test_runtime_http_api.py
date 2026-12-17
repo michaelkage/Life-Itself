@@ -86,11 +86,10 @@ class HttpRuntimeTests(unittest.TestCase):
 
     def test_command_rejects_non_json_content_type(self):
         command = {"commandId":"cmd-type","type":"pause"}
-        result, environ = self.request("/v1/world/commands", "POST", command, {
+        result, _ = self.request("/v1/world/commands", "POST", command, {
             "HTTP_ORIGIN":"https://game.example", "HTTP_IDEMPOTENCY_KEY":"cmd-type",
+            "CONTENT_TYPE":"text/plain",
         })
-        environ["CONTENT_TYPE"] = "text/plain"
-        result = self.app(environ, lambda status, headers: setattr(self, "status", status))
         self.assertEqual(self.status, "415 Unsupported Media Type")
 
     def test_command_conflict_is_http_409(self):
