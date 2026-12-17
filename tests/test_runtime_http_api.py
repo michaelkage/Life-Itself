@@ -41,8 +41,8 @@ class HttpRuntimeTests(unittest.TestCase):
         payload = b"" if body is None else json.dumps(body).encode()
         environ = {
             "REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": "",
-            "CONTENT_LENGTH": str(len(payload)), "wsgi.input": io.BytesIO(payload),
-            "HTTP_COOKIE": "session=valid",
+            "CONTENT_LENGTH": str(len(payload)), "CONTENT_TYPE": "application/json",
+            "wsgi.input": io.BytesIO(payload), "HTTP_COOKIE": "session=valid",
         }
         for key, value in (headers or {}).items():
             environ[key] = value
@@ -83,6 +83,15 @@ class HttpRuntimeTests(unittest.TestCase):
             "HTTP_ORIGIN": "https://evil.example", "HTTP_IDEMPOTENCY_KEY": "cmd-1",
         })
         self.assertEqual(self.status, "403 Forbidden")
+
+    def test_command_rejects_non_json_content_type(self):
+        command = {"commandId":"cmd-type","type":"pause"}
+        result, environ = self.request("/v1/world/commands", "POST", command, {
+            "HTTP_ORIGIN":"https://game.example", "HTTP_IDEMPOTENCY_KEY":"cmd-type",
+        })
+        environ["CONTENT_TYPE"] = "text/plain"
+        result = self.app(environ, lambda status, headers: setattr(self, "status", status))
+        self.assertEqual(self.status, "415 Unsupported Media Type")
 
     def test_command_conflict_is_http_409(self):
         headers = {"HTTP_ORIGIN": "https://game.example", "HTTP_IDEMPOTENCY_KEY": "cmd-1"}
