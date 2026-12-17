@@ -82,10 +82,21 @@ class SimulationHttpApplication:
         normalized_origin = _origin(origin_header)
         if origin_header and (normalized_origin is None or normalized_origin not in self.allowed_origins):
             return self._respond(start_response, "403 Forbidden", _error("ORIGIN_DENIED", "Request origin is not allowed."))
+
+        raw_start_response = start_response
+        def start_response_with_cors(status, headers, exc_info=None):
+            response_headers = list(headers)
+            if normalized_origin is not None and normalized_origin in self.allowed_origins:
+                existing = {name.lower() for name, _ in response_headers}
+                if "access-control-allow-origin" not in existing:
+                    response_headers.extend(self._cors_headers(normalized_origin))
+            return raw_start_response(status, response_headers, exc_info)
+
+        start_response = start_response_with_cors
         if method == "OPTIONS":
             if normalized_origin is None or normalized_origin not in self.allowed_origins:
                 return self._respond(start_response, "403 Forbidden", _error("ORIGIN_DENIED", "Preflight origin is not allowed."))
-            headers = self._cors_headers(normalized_origin) + [
+            headers = [
                 ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
                 ("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key, Last-Event-ID"),
                 ("Access-Control-Max-Age", "600"),
@@ -165,7 +176,7 @@ class SimulationHttpApplication:
                 ("Cache-Control", "no-cache, no-transform"),
                 ("X-Accel-Buffering", "no"),
                 ("Connection", "keep-alive"),
-            ] + self._cors_headers(normalized_origin)
+            ]
             start_response("200 OK", headers)
             return self._stream(session, last_revision)
         return self._respond(start_response, "404 Not Found", _error("NOT_FOUND", "Route not found."))
