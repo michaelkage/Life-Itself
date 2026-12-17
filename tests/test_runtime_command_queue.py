@@ -1,5 +1,5 @@
 """Regression tests for the durable campaign-scoped command queue."""
-import os, tempfile, unittest
+import os, tempfile, time, unittest
 from simreality.runtime_command_queue import (
     SQLiteCommandQueue, Forbidden, IdempotencyConflict, LeaseLost, NotFound, RevisionConflict,
 )
@@ -41,11 +41,17 @@ class RuntimeCommandQueueTests(unittest.TestCase):
         self.assertEqual(self.queue.get_command("owner","campaign-a","cmd-1").status,"leased")
     def test_expired_lease_is_reclaimed_and_stale_worker_fenced(self):
         self.queue.enqueue("owner","campaign-a",self.command())
-        old=self.queue.claim_next("worker-a",now=100,lease_seconds=5)
-        current=self.queue.claim_next("worker-b",now=106,lease_seconds=5)
+        base=time.time()
+        old=self.queue.claim_next("worker-a",now=base,lease_seconds=5)
+        current=self.queue.claim_next("worker-b",now=base+6,lease_seconds=30)
         self.assertEqual(current.attempt,2)
         with self.assertRaises(LeaseLost): self.queue.complete(old,new_revision=1,snapshot={"tick":1})
         self.queue.complete(current,new_revision=1,snapshot={"tick":1})
+    def test_expired_lease_cannot_commit_even_before_reclaim(self):
+        self.queue.enqueue("owner","campaign-a",self.command())
+        lease=self.queue.claim_next("worker",now=time.time()-10,lease_seconds=1)
+        with self.assertRaises(LeaseLost): self.queue.complete(lease,new_revision=1,snapshot={"tick":1})
+        with self.assertRaises(LeaseLost): self.queue.fail(lease,{"code":"LATE"},retryable=True)
     def test_retryable_failure_requeues(self):
         self.queue.enqueue("owner","campaign-a",self.command()); first=self.queue.claim_next("worker")
         self.queue.fail(first,{"code":"TEMPORARY"},retryable=True)
