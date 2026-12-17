@@ -56,6 +56,9 @@ class HttpRuntimeTests(unittest.TestCase):
         self.assertEqual(self.status, "200 OK")
         self.assertEqual(json.loads(b"".join(result))["campaignId"], self.campaign_id)
         self.assertEqual(self.headers["Cache-Control"], "no-store")
+        result, _ = self.request("/v1/world/snapshot", headers={"HTTP_ORIGIN":"https://game.example"})
+        self.assertEqual(self.headers["Access-Control-Allow-Origin"], "https://game.example")
+        self.assertEqual(self.headers["Access-Control-Allow-Credentials"], "true")
 
     def test_unauthenticated_request_is_rejected(self):
         environ = {"REQUEST_METHOD": "GET", "PATH_INFO": "/v1/world/snapshot"}
