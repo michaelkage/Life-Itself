@@ -95,6 +95,35 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             InvestigationCaseLedger.from_json(malformed, self.events)
 
+    def test_journal_rejects_payload_fields_for_wrong_transition_kind(self):
+        invalid_entries = (
+            __import__("simreality").InvestigationJournalEntry(
+                entry_id="open-with-confidence", case_id="theft-1", tick=10,
+                kind=InvestigationEventKind.OPENED, confidence=0.5,
+            ),
+            __import__("simreality").InvestigationJournalEntry(
+                entry_id="assignment-with-root", case_id="theft-1", tick=11,
+                kind=InvestigationEventKind.ASSIGNED, actor_id="officer-7",
+                subject_id="officer-7", root_evidence_id="theft-1:witness-a",
+            ),
+        )
+        for entry in invalid_entries:
+            with self.subTest(entry=entry.entry_id):
+                with self.assertRaises(ValueError):
+                    self.ledger.append(entry)
+
+        self.ledger.assign_investigator("theft-1", "officer-7", 11)
+        invalid_evidence = __import__("simreality").InvestigationJournalEntry(
+            entry_id="evidence-with-reason", case_id="theft-1", tick=12,
+            kind=InvestigationEventKind.EVIDENCE_COLLECTED,
+            actor_id="officer-7", subject_id="witness-a",
+            root_evidence_id="theft-1:witness-a", confidence=0.8,
+            reason="not an evidence field",
+        )
+        with self.assertRaises(ValueError):
+            self.ledger.append(invalid_evidence)
+        self.assertEqual(self.ledger.get_case("theft-1").evidence, ())
+
     def test_journal_rejects_blank_transition_identities(self):
         self.ledger.assign_investigator("theft-1", "officer-7", 11)
         with self.assertRaises(ValueError):
