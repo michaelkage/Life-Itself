@@ -1600,7 +1600,7 @@ const InvestigationCase& SimulationWorld::open_investigation_case(
     item.case_id = incident_id;
     item.actor_id = event->actor_id;
     item.opened_tick = tick;
-    item.journal.push_back({0, InvestigationJournalKind::Opened, tick, "", "", "", "", "case:" + case_id + ":opened", 0.0});
+    item.journal.push_back({0, InvestigationJournalKind::Opened, tick, "", "", "", "", "case:" + incident_id + ":opened", 0.0});
     state_.investigation_cases.push_back(std::move(item));
     return state_.investigation_cases.back();
 }
