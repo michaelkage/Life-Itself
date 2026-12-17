@@ -848,7 +848,7 @@ void validate_investigation_journal_projection(
                 suspect_id = entry.subject_id;
                 break;
             case InvestigationJournalKind::Closed:
-                if (investigator_id.empty() || entry.actor_id != investigator_id
+                if (!has_non_whitespace(investigator_id) || entry.actor_id != investigator_id
                     || !has_non_whitespace(entry.reason)
                     || entry.entry_id != "case:" + item.case_id + ":closed:"
                         + std::to_string(entry.tick)) fail();
@@ -936,7 +936,7 @@ void write_investigation_cases(std::ostream& out, const WorldState& state) {
                     break;
                 case InvestigationJournalKind::EvidenceCollected:
                     payload_valid = has_non_whitespace(entry.actor_id) && has_non_whitespace(entry.subject_id)
-                        && !entry.evidence_root_id.empty() && entry.reason.empty()
+                        && has_non_whitespace(entry.evidence_root_id) && entry.reason.empty()
                         && confidence_valid;
                     break;
                 case InvestigationJournalKind::SuspectIdentified:
@@ -1095,8 +1095,8 @@ void read_investigation_cases(std::istream& in, WorldState& state, std::uint32_t
                         && entry.confidence == 0.0;
                     break;
                 case InvestigationJournalKind::Closed:
-                    payload_valid = !entry.actor_id.empty() && entry.subject_id.empty()
-                        && entry.evidence_root_id.empty() && !entry.reason.empty()
+                    payload_valid = has_non_whitespace(entry.actor_id) && entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && has_non_whitespace(entry.reason)
                         && entry.confidence == 0.0;
                     break;
             }
