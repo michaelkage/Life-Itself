@@ -26,7 +26,7 @@ This document tracks implementation against the 20-milestone production blueprin
 | 11 | Housing, Property and Dynamic Urban Development | Not complete | Housing, ownership, property markets, zoning and urban development are not a complete integrated subsystem. |
 | 12 | Integrated Justice, Law Enforcement and Governance | Partial | Incident-scoped investigations, evidence provenance, testimony and institutional systems exist. End-to-end policing, courts, corrections, elections and government budget execution remain outstanding. |
 | 13 | Emergent World Events and Long-Term Consequence Systems | Partial | Authoritative events and institutional/social consequences exist. Autonomous systemic event generation and propagation remain outstanding. |
-| 14 | Production Simulation Backend and Service Architecture | Partial | The browser HTTP contract and durable SQLite command queue exist, including campaign membership checks, idempotent acceptance, leased worker claims, retry/terminal failure handling and atomic snapshot/revision completion. Authenticated HTTP routes, a concrete engine worker and SSE publication remain outstanding. |
+| 14 | Production Simulation Backend and Service Architecture | Partial | Durable SQLite queue, campaign authorization, idempotency, fenced worker leases and atomic snapshot/revision commits exist. This pass adds an authenticated WSGI transport seam, exact-origin credentialed CORS, size-limited command acceptance, revision-based SSE and an injected engine-worker adapter. A real identity-provider integration, concrete full-world executor, shared multi-node database, deployment entry point and production observability remain outstanding. |
 | 15 | Complete Persistent Campaign Storage and Cloud Synchronization | Partial | Extensive versioned local snapshots, ledgers and replay exist. Unified account-scoped cloud persistence, synchronization and complete campaign restore service remain outstanding. |
 | 16 | Unreal Engine Runtime Integration and Game Framework | Not complete | The portable C++ core exists. Unreal module, subsystem, worker and engine-object adapters are not present. |
 | 17 | Complete Player Gameplay and Campaign Experience | Not complete | The browser companion interface is not the Unreal playable experience. Character creation, player-life interaction and full gameplay remain outstanding. |
@@ -63,3 +63,11 @@ The next substantial work should not be simulated with frontend fixtures. It req
 - `VITE_SIMULATION_API_URL`: base URL of the trusted simulation HTTP API. The browser expects the routes and response envelopes documented in `docs/SIMULATION-HTTP-API.md`.
 - The API must use authenticated HttpOnly session cookies, exact-origin credentialed CORS where cross-origin, campaign-level authorization and TLS outside local development.
 - No Supabase service-role secret belongs in browser environment variables.
+
+
+## Runtime service foundation added after the browser console
+
+- `simreality/http_api.py`: authenticated WSGI routes for campaign snapshots, idempotent command acceptance and revision-based SSE. Session verification is injected by the host; no insecure default authentication is provided.
+- `simreality/runtime_worker.py`: fenced command-lease processing, authoritative executor contract, campaign/revision validation, atomic snapshot completion and bounded retry classification.
+- `tests/test_runtime_http_api.py`: transport authentication, CORS, idempotency conflict, SSE replay behavior, worker commit, malformed executor output and retry-limit regression coverage.
+- The HTTP service and worker are modular foundations. They are not yet connected to a production identity provider or a complete simulation-world executor. SQLite remains a single-host persistence choice; it is not a multi-region/cloud campaign store.
