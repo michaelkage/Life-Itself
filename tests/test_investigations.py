@@ -75,6 +75,11 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         criminal_file = self.ledger.build_criminal_file("theft-1")
         self.assertEqual(len(criminal_file.provable_charges()), 1)
 
+    def test_json_rejects_boolean_schema_version(self):
+        payload = self.ledger.to_json().replace('"schema_version":1', '"schema_version":true')
+        with self.assertRaises(ValueError):
+            InvestigationCaseLedger.from_json(payload, self.events)
+
     def test_journal_rejects_blank_transition_identities(self):
         self.ledger.assign_investigator("theft-1", "officer-7", 11)
         with self.assertRaises(ValueError):
