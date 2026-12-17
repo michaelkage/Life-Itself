@@ -242,7 +242,7 @@ class SQLiteCommandQueue:
 
     def get_command(self, account_id, campaign_id, command_id):
         with self._connect() as db:
-            row = db.execute("""SELECT command_id,campaign_id,status,accepted_at_revision,attempt,result_json,error_json
+            row = db.execute("""SELECT q.command_id,q.campaign_id,q.status,q.accepted_at_revision,q.attempt,q.result_json,q.error_json
                 FROM runtime_commands q JOIN runtime_campaign_members m ON m.campaign_id=q.campaign_id AND m.account_id=q.account_id
                 WHERE q.account_id=? AND q.campaign_id=? AND q.command_id=?""",
                 (account_id,campaign_id,command_id)).fetchone()
