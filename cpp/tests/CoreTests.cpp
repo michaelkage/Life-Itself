@@ -178,6 +178,16 @@ int main() {
     assert(restored_case.journal.front().entry_id == "case:case-incident-1:opened");
     assert(std::abs(restored_case.journal[2].confidence - 0.92) < 1e-9);
     assert(restored_case.journal.back().entry_id == "case:case-incident-1:closed:14");
+    case_restored.state().investigation_cases.front().investigator_id = "officer-forged";
+    std::stringstream forged_case_save(std::ios::in | std::ios::out | std::ios::binary);
+    bool rejected_projection_tampering = false;
+    try {
+        save_world(case_restored, forged_case_save);
+    } catch (const std::invalid_argument&) {
+        rejected_projection_tampering = true;
+    }
+    assert(rejected_projection_tampering);
+
     const auto restored_frame = dual_clock_restored.advance_frame(0.5, 2.0);
     assert(restored_frame.ticks.size() == 1U);
     assert(std::abs(dual_clock_restored.total_hours() - 2.0) < 1e-9);
