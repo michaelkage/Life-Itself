@@ -71,5 +71,159 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "opened"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actor_id": {
+            "const": ""
+          },
+          "subject_id": {
+            "const": ""
+          },
+          "root_evidence_id": {
+            "const": ""
+          },
+          "reason": {
+            "const": ""
+          },
+          "confidence": {
+            "const": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "assigned"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actor_id": {
+            "pattern": ".*\\\\S.*"
+          },
+          "subject_id": {
+            "pattern": ".*\\\\S.*"
+          },
+          "root_evidence_id": {
+            "const": ""
+          },
+          "reason": {
+            "const": ""
+          },
+          "confidence": {
+            "const": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "evidence_collected"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actor_id": {
+            "pattern": ".*\\\\S.*"
+          },
+          "subject_id": {
+            "pattern": ".*\\\\S.*"
+          },
+          "root_evidence_id": {
+            "pattern": ".*\\\\S.*"
+          },
+          "reason": {
+            "const": ""
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "suspect_identified"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actor_id": {
+            "pattern": ".*\\\\S.*"
+          },
+          "subject_id": {
+            "pattern": ".*\\\\S.*"
+          },
+          "root_evidence_id": {
+            "const": ""
+          },
+          "reason": {
+            "const": ""
+          },
+          "confidence": {
+            "const": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "closed"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actor_id": {
+            "pattern": ".*\\\\S.*"
+          },
+          "subject_id": {
+            "const": ""
+          },
+          "root_evidence_id": {
+            "const": ""
+          },
+          "reason": {
+            "pattern": ".*\\\\S.*"
+          },
+          "confidence": {
+            "const": 0
+          }
+        }
+      }
+    }
+  ]
 }
