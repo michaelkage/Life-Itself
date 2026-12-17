@@ -74,7 +74,7 @@ def validate_command(command):
 class SQLiteCommandQueue:
     """SQLite queue with campaign authorization, idempotency and fenced worker leases."""
     def __init__(self, database_path, *, busy_timeout_ms=5000):
-        if not isinstance(database_path, str) or not database_path.strip(): raise ValueError("database_path must be a non-empty path")
+        if not isinstance(database_path, str) or not database_path.strip() or database_path == ":memory:": raise ValueError("database_path must be a durable file path; in-memory databases are not supported")
         if isinstance(busy_timeout_ms, bool) or not isinstance(busy_timeout_ms, int) or busy_timeout_ms < 0:
             raise ValueError("busy_timeout_ms must be a non-negative integer")
         self.database_path, self.busy_timeout_ms = database_path, busy_timeout_ms
@@ -202,11 +202,11 @@ class SQLiteCommandQueue:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                command = db.execute("""SELECT status,lease_token FROM runtime_commands
+                command = db.execute("""SELECT status,lease_token,lease_expires_at FROM runtime_commands
                     WHERE campaign_id=? AND account_id=? AND command_id=?""",
                     (lease.campaign_id, lease.account_id, lease.command_id)).fetchone()
-                if command is None or command["status"] != "leased" or command["lease_token"] != lease.lease_token:
-                    raise LeaseLost("command lease is no longer owned by this worker")
+                if command is None or command["status"] != "leased" or command["lease_token"] != lease.lease_token or command["lease_expires_at"] <= now:
+                    raise LeaseLost("command lease is no longer valid for this worker")
                 campaign = db.execute("SELECT revision FROM runtime_campaigns WHERE campaign_id=?", (lease.campaign_id,)).fetchone()
                 if campaign is None: raise NotFound("campaign not found")
                 if new_revision != campaign["revision"] + 1: raise RevisionConflict("committed revision must increment by exactly one")
@@ -226,8 +226,8 @@ class SQLiteCommandQueue:
             try:
                 cursor = db.execute("""UPDATE runtime_commands SET status=?,lease_token=NULL,lease_expires_at=NULL,
                     error_json=?,updated_at=? WHERE campaign_id=? AND account_id=? AND command_id=?
-                    AND status='leased' AND lease_token=?""",
-                    ("queued" if retryable else "failed",encoded,now,lease.campaign_id,lease.account_id,lease.command_id,lease.lease_token))
+                    AND status='leased' AND lease_token=? AND lease_expires_at>?""",
+                    ("queued" if retryable else "failed",encoded,now,lease.campaign_id,lease.account_id,lease.command_id,lease.lease_token,now))
                 if cursor.rowcount != 1: raise LeaseLost("command lease is no longer owned by this worker")
                 db.commit()
             except BaseException: db.rollback(); raise
@@ -243,7 +243,8 @@ class SQLiteCommandQueue:
     def get_command(self, account_id, campaign_id, command_id):
         with self._connect() as db:
             row = db.execute("""SELECT command_id,campaign_id,status,accepted_at_revision,attempt,result_json,error_json
-                FROM runtime_commands WHERE account_id=? AND campaign_id=? AND command_id=?""",
+                FROM runtime_commands q JOIN runtime_campaign_members m ON m.campaign_id=q.campaign_id AND m.account_id=q.account_id
+                WHERE q.account_id=? AND q.campaign_id=? AND q.command_id=?""",
                 (account_id,campaign_id,command_id)).fetchone()
         if row is None: raise NotFound("command not found")
         return CommandRecord(row["command_id"],row["campaign_id"],row["status"],row["accepted_at_revision"],
