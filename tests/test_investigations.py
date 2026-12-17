@@ -80,6 +80,21 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             InvestigationCaseLedger.from_json(payload, self.events)
 
+    def test_json_rejects_duplicate_object_keys(self):
+        payload = '{"schema_version":1,"schema_version":1,"entries":[]}'
+        with self.assertRaises(ValueError):
+            InvestigationCaseLedger.from_json(payload, self.events)
+
+    def test_json_rejects_unknown_or_missing_fields(self):
+        payload = self.ledger.to_json()
+        with self.assertRaises(ValueError):
+            InvestigationCaseLedger.from_json(
+                payload.replace('"entries":[]', '"entries":[],"extra":1'), self.events,
+            )
+        malformed = self.ledger.to_json().replace('"reason":""', '"unexpected":""')
+        with self.assertRaises(ValueError):
+            InvestigationCaseLedger.from_json(malformed, self.events)
+
     def test_journal_rejects_blank_transition_identities(self):
         self.ledger.assign_investigator("theft-1", "officer-7", 11)
         with self.assertRaises(ValueError):
