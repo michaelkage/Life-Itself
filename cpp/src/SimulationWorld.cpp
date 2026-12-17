@@ -9,11 +9,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <stdexcept>
 #include <set>
 #include <utility>
 
 namespace simreality {
+namespace {
+
+bool has_non_whitespace(const std::string& value) {
+    return std::any_of(value.begin(), value.end(), [](unsigned char character) {
+        return std::isspace(character) == 0;
+    });
+}
+
+} // namespace
+
 
 SimulationWorld::SimulationWorld(
     WorldState initial_state, double initial_hour, std::uint64_t random_seed,
@@ -1614,7 +1625,8 @@ const InvestigationCase& SimulationWorld::assign_investigator(
         throw std::out_of_range("investigation case not found: " + case_id);
     if (item->status != InvestigationCaseStatus::Open)
         throw std::logic_error("closed investigation cases are immutable");
-    if (investigator_id.empty() || assigned_by_id.empty() || tick < item->opened_tick)
+    if (!has_non_whitespace(investigator_id) || !has_non_whitespace(assigned_by_id)
+        || tick < item->opened_tick)
         throw std::invalid_argument("investigator assignment identity or tick is invalid");
     (void)find_npc(investigator_id);
     if (item->investigator_id.empty()) {
@@ -1644,7 +1656,8 @@ const InvestigationCase& SimulationWorld::collect_investigation_evidence(
         throw std::logic_error("closed investigation cases are immutable");
     if (item->investigator_id.empty() || collected_by_id != item->investigator_id)
         throw std::invalid_argument("only the assigned investigator may collect evidence");
-    if (source_holder_id.empty() || root_evidence_id.empty() || tick < item->opened_tick)
+    if (!has_non_whitespace(source_holder_id) || !has_non_whitespace(root_evidence_id)
+        || tick < item->opened_tick)
         throw std::invalid_argument("evidence provenance or collection tick is invalid");
     (void)find_npc(collected_by_id);
     const auto event = std::find_if(state_.ongoing_events.begin(), state_.ongoing_events.end(),
@@ -1696,7 +1709,7 @@ const InvestigationCase& SimulationWorld::identify_investigation_suspect(
         throw std::logic_error("closed investigation cases are immutable");
     if (item->investigator_id.empty() || identified_by_id != item->investigator_id)
         throw std::invalid_argument("only the assigned investigator may identify a suspect");
-    if (suspect_id != item->actor_id || item->evidence.empty())
+    if (!has_non_whitespace(suspect_id) || suspect_id != item->actor_id || item->evidence.empty())
         throw std::invalid_argument("suspect identification requires collected evidence matching the incident actor");
     if (tick < item->opened_tick || (!item->journal.empty() && tick < item->journal.back().tick))
         throw std::invalid_argument("investigation journal ticks must be monotonic");
@@ -1718,7 +1731,7 @@ const InvestigationCase& SimulationWorld::close_investigation_case(
         throw std::logic_error("closed investigation cases are immutable");
     if (item->investigator_id.empty() || closed_by_id != item->investigator_id)
         throw std::invalid_argument("only the assigned investigator may close a case");
-    if (reason.empty() || tick < item->opened_tick
+    if (!has_non_whitespace(reason) || tick < item->opened_tick
         || (!item->journal.empty() && tick < item->journal.back().tick))
         throw std::invalid_argument("case closure reason or tick is invalid");
     item->status = InvestigationCaseStatus::Closed;
