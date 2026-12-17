@@ -75,6 +75,17 @@ class TestInvestigationCaseLifecycle(unittest.TestCase):
         criminal_file = self.ledger.build_criminal_file("theft-1")
         self.assertEqual(len(criminal_file.provable_charges()), 1)
 
+    def test_initial_assignment_requires_self_assignment(self):
+        with self.assertRaises(PermissionError):
+            self.ledger.assign_investigator(
+                "theft-1", "officer-7", 11, assigned_by_id="officer-8",
+            )
+        self.assertEqual(self.ledger.get_case("theft-1").investigator_id, "")
+        case = self.ledger.assign_investigator(
+            "theft-1", "officer-7", 11, assigned_by_id="officer-7",
+        )
+        self.assertEqual(case.investigator_id, "officer-7")
+
     def test_only_assigned_investigator_can_collect_or_close(self):
         self.ledger.assign_investigator("theft-1", "officer-7", 11)
         with self.assertRaises(PermissionError):
