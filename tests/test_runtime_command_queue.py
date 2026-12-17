@@ -79,6 +79,7 @@ class RuntimeCommandQueueTests(unittest.TestCase):
     def test_command_union_rejects_unknown_fields_and_unsafe_values(self):
         invalid=[
             {"commandId":"x","type":"pause","extra":True},
+            {"commandId":"x","type":[]},
             {"commandId":"x","type":"advance","ticks":True},
             {"commandId":"x","type":"advance","ticks":0},
             {"commandId":"x","type":"set_speed","multiplier":float("nan")},
