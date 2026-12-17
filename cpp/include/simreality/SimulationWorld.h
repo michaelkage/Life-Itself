@@ -169,12 +169,33 @@ public:
         const EntityId& actor_id, ActionTag action_tag, Description description,
         const std::vector<EntityId>& witness_ids, const EntityId& victim_id = {});
     [[nodiscard]] CriminalFile build_criminal_file(const EntityId& player_id) const;
+    [[nodiscard]] CriminalFile build_criminal_file(
+        const EntityId& player_id, const std::string& incident_id) const;
+    [[nodiscard]] CriminalFile build_criminal_file_from_case(
+        const std::string& case_id) const;
     [[nodiscard]] ReputationProfile reputation_in_district(
         const DistrictId& district_id, const EntityId& player_id,
         const CriminalFile* criminal_file = nullptr) const;
     [[nodiscard]] Consequence resolve_offence(
         const DistrictId& district_id, const EntityId& player_id,
         ActionTag action_tag, const EntityId& officer_id, CriminalFile& criminal_file);
+    [[nodiscard]] Consequence resolve_criminal_incident(
+        const std::string& incident_id, const EntityId& officer_id);
+    [[nodiscard]] const InvestigationCase& open_investigation_case(
+        const std::string& incident_id, std::int64_t tick);
+    [[nodiscard]] const InvestigationCase& assign_investigator(
+        const std::string& case_id, const EntityId& investigator_id,
+        const EntityId& assigned_by_id, std::int64_t tick);
+    [[nodiscard]] const InvestigationCase& collect_investigation_evidence(
+        const std::string& case_id, const EntityId& source_holder_id,
+        const std::string& root_evidence_id, const EntityId& collected_by_id,
+        std::int64_t tick);
+    [[nodiscard]] const InvestigationCase& identify_investigation_suspect(
+        const std::string& case_id, const EntityId& suspect_id,
+        const EntityId& identified_by_id, std::int64_t tick);
+    [[nodiscard]] const InvestigationCase& close_investigation_case(
+        const std::string& case_id, const EntityId& closed_by_id,
+        std::string reason, std::int64_t tick);
     [[nodiscard]] Negotiation approach_fixer(
         const DistrictId& district_id, const EntityId& player_id,
         const EntityId& fixer_id, double bribe, const CriminalFile* criminal_file = nullptr);

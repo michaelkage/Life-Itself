@@ -13,6 +13,7 @@ from simreality import justice as ju
 from simreality import trauma as tr
 from simreality.ecosystem import desperation_index
 from simreality.model import TraumaLevel
+from simreality.world_events import WorldEventLedger
 
 
 # ==========================================================================
@@ -245,8 +246,8 @@ class TestCityScars(unittest.TestCase):
 # ==========================================================================
 
 
-def witness_memory(target="player", retention=0.9, tag=ActionTag.CRIME_THEFT):
-    return NPCMemory("w", target, 1.0, retention, 12.0, tag,
+def witness_memory(target="player", retention=0.9, tag=ActionTag.CRIME_THEFT, witness_id="w"):
+    return NPCMemory(witness_id, target, 1.0, retention, 12.0, tag,
                      Description(1.8, 0.2, {"black": 0.8}, False, 0.9))
 
 
@@ -274,10 +275,36 @@ class TestEvidence(unittest.TestCase):
     def test_corroboration_strengthens_rather_than_stacks(self):
         """Two witnesses to one act must not become two charges."""
         single = ju.file_from_memories("player", [witness_memory()])
-        pair = ju.file_from_memories("player", [witness_memory(), witness_memory()])
+        pair = ju.file_from_memories("player", [
+            witness_memory(witness_id="witness-1"),
+            witness_memory(witness_id="witness-2"),
+        ])
         self.assertEqual(len(pair.charges), 1)
         self.assertEqual(pair.charges[0].evidence, "corroborated")
         self.assertGreater(pair.charges[0].strength, single.charges[0].strength)
+
+    def test_relayed_copies_of_one_root_do_not_corroborate(self):
+        first = witness_memory()
+        first.witness_id = "first-witness"
+        first.root_evidence_id = "event-17:witness:first"
+        relay_copy = witness_memory()
+        relay_copy.witness_id = "second-recipient"
+        relay_copy.root_evidence_id = first.root_evidence_id
+
+        criminal_file = ju.file_from_memories("player", [first, relay_copy])
+        self.assertEqual(len(criminal_file.charges), 1)
+        self.assertEqual(criminal_file.charges[0].evidence, "single_witness")
+
+    def test_distinct_root_evidence_corroborates_even_after_relay(self):
+        first = witness_memory()
+        first.witness_id = "first-witness"
+        first.root_evidence_id = "event-17:witness:first"
+        second = witness_memory()
+        second.witness_id = "second-witness"
+        second.root_evidence_id = "event-17:witness:second"
+
+        criminal_file = ju.file_from_memories("player", [first, second])
+        self.assertEqual(criminal_file.charges[0].evidence, "corroborated")
 
     def test_memories_about_other_people_are_ignored(self):
         criminal_file = ju.file_from_memories("player", [witness_memory(target="someone-else")])
@@ -289,6 +316,78 @@ class TestEvidence(unittest.TestCase):
             witness_memory(tag=ActionTag.CRIME_ASSAULT),
         ])
         self.assertEqual(len(criminal_file.provable_charges()), 2)
+
+
+class TestIncidentScopedCriminalFiles(unittest.TestCase):
+    @staticmethod
+    def _event(ledger, event_id, witnesses):
+        return ledger.append(ledger.make_event(
+            event_id, 12, "crime", participants=("player",), witnesses=witnesses,
+            attributes={
+                "action_tag": ActionTag.CRIME_THEFT.value,
+                "target_entity_id": "player",
+            },
+        ))
+
+    def test_same_hour_incidents_cannot_share_evidence_through_relay(self):
+        ledger = WorldEventLedger()
+        self._event(ledger, "incident-a", ("witness-a",))
+        self._event(ledger, "incident-b", ("witness-b",))
+        npcs = {entity_id: NPC(entity_id) for entity_id in (
+            "witness-a", "witness-b", "recipient",
+        )}
+
+        first = witness_memory(witness_id="witness-a")
+        first.timestamp_hour = 12.0
+        first.root_evidence_id = "incident-a:witness-a"
+        second = witness_memory(witness_id="witness-b")
+        second.timestamp_hour = 12.0
+        second.root_evidence_id = "incident-b:witness-b"
+        relay = witness_memory(witness_id="recipient")
+        relay.timestamp_hour = 12.0
+        relay.root_evidence_id = second.root_evidence_id
+        npcs["witness-a"].memories.append(first)
+        npcs["witness-b"].memories.append(second)
+        npcs["recipient"].memories.append(relay)
+
+        file_a = ju.build_incident_criminal_file("player", "incident-a", ledger, npcs)
+        file_b = ju.build_incident_criminal_file("player", "incident-b", ledger, npcs)
+        self.assertEqual(len(file_a.charges), 1)
+        self.assertEqual(len(file_b.charges), 1)
+        self.assertEqual(file_a.charges[0].evidence, "single_witness")
+        self.assertEqual(file_b.charges[0].evidence, "single_witness")
+
+    def test_distinct_roots_from_one_incident_corroborate(self):
+        ledger = WorldEventLedger()
+        self._event(ledger, "incident", ("witness-a", "witness-b"))
+        npcs = {entity_id: NPC(entity_id) for entity_id in ("witness-a", "witness-b")}
+        for witness_id in npcs:
+            memory = witness_memory(witness_id=witness_id)
+            memory.timestamp_hour = 12.0
+            memory.root_evidence_id = f"incident:{witness_id}"
+            npcs[witness_id].memories.append(memory)
+
+        criminal_file = ju.build_incident_criminal_file("player", "incident", ledger, npcs)
+        self.assertEqual(len(criminal_file.charges), 1)
+        self.assertEqual(criminal_file.charges[0].evidence, "corroborated")
+
+    def test_wrong_actor_and_non_criminal_events_are_rejected(self):
+        ledger = WorldEventLedger()
+        self._event(ledger, "incident", ("witness",))
+        npcs = {"witness": NPC("witness")}
+        with self.assertRaises(ValueError):
+            ju.build_incident_criminal_file("someone-else", "incident", ledger, npcs)
+
+        ledger.append(ledger.make_event(
+            "ordinary-event", 12, "interaction", participants=("player",),
+            witnesses=("witness",),
+            attributes={
+                "action_tag": ActionTag.INTERACTION_POLITE.value,
+                "target_entity_id": "player",
+            },
+        ))
+        with self.assertRaises(ValueError):
+            ju.build_incident_criminal_file("player", "ordinary-event", ledger, npcs)
 
 
 class TestCorruptionDoesNotCollapseTheLaw(unittest.TestCase):

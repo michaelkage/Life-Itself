@@ -130,6 +130,86 @@ int main() {
     SimulationWorld dual_clock_restored = load_world(dual_clock_save);
     assert(std::abs(dual_clock_restored.total_hours() - 1.0) < 1e-9);
     assert(std::abs(dual_clock_restored.real_time_seconds() - 3.0) < 1e-9);
+    WorldState case_state;
+    OngoingEvent case_event;
+    case_event.event_id = "case-incident-1";
+    case_event.actor_id = "suspect-1";
+    case_event.action_tag = ActionTag::CrimeTheft;
+    case_event.district_id = "district-1";
+    case_event.witness_ids = {"witness-1"};
+    case_state.ongoing_events.push_back(case_event);
+    InvestigationCase durable_case;
+    durable_case.case_id = "case-incident-1";
+    durable_case.actor_id = "suspect-1";
+    durable_case.investigator_id = "officer-1";
+    durable_case.suspect_id = "suspect-1";
+    durable_case.opened_tick = 10;
+    durable_case.status = InvestigationCaseStatus::Closed;
+    durable_case.closed_tick = 14;
+    durable_case.closure_reason = "referred for prosecution";
+    durable_case.evidence.push_back({
+        "case-incident-1:witness-1", "witness-1", "officer-1", 12, 0.92});
+    durable_case.journal = {
+        {0, InvestigationJournalKind::Opened, 10, "", "", "", "", "case:case-incident-1:opened", 0.0},
+        {1, InvestigationJournalKind::Assigned, 11, "officer-1", "officer-1", "", "", "case:case-incident-1:assign:11:officer-1", 0.0},
+        {2, InvestigationJournalKind::EvidenceCollected, 12, "officer-1", "witness-1",
+            "case-incident-1:witness-1", "", "case:case-incident-1:evidence:case-incident-1:witness-1", 0.92},
+        {3, InvestigationJournalKind::SuspectIdentified, 13, "officer-1", "suspect-1", "", "", "case:case-incident-1:suspect:13:suspect-1", 0.0},
+        {4, InvestigationJournalKind::Closed, 14, "officer-1", "", "", "referred for prosecution", "case:case-incident-1:closed:14", 0.0}
+    };
+    case_state.investigation_cases.push_back(durable_case);
+    SimulationWorld case_world(std::move(case_state));
+    std::stringstream case_save(std::ios::in | std::ios::out | std::ios::binary);
+    save_world(case_world, case_save);
+    case_save.seekg(0);
+    SimulationWorld case_restored = load_world(case_save);
+    assert(case_restored.state().investigation_cases.size() == 1U);
+    const auto& restored_case = case_restored.state().investigation_cases.front();
+    assert(restored_case.case_id == "case-incident-1");
+    assert(restored_case.investigator_id == "officer-1");
+    assert(restored_case.status == InvestigationCaseStatus::Closed);
+    assert(restored_case.closed_tick == 14);
+    assert(restored_case.closure_reason == "referred for prosecution");
+    assert(restored_case.evidence.size() == 1U);
+    assert(restored_case.evidence.front().root_evidence_id == "case-incident-1:witness-1");
+    assert(std::abs(restored_case.evidence.front().confidence - 0.92) < 1e-9);
+    assert(restored_case.journal.size() == 5U);
+    assert(restored_case.journal.back().kind == InvestigationJournalKind::Closed);
+    assert(restored_case.journal.front().entry_id == "case:case-incident-1:opened");
+    assert(std::abs(restored_case.journal[2].confidence - 0.92) < 1e-9);
+    assert(restored_case.journal.back().entry_id == "case:case-incident-1:closed:14");
+    case_restored.state().investigation_cases.front().investigator_id = "officer-forged";
+    std::stringstream forged_case_save(std::ios::in | std::ios::out | std::ios::binary);
+    bool rejected_projection_tampering = false;
+    try {
+        save_world(case_restored, forged_case_save);
+    } catch (const std::invalid_argument&) {
+        rejected_projection_tampering = true;
+    }
+    assert(rejected_projection_tampering);
+    case_restored.state().investigation_cases.front().investigator_id = "officer-1";
+    case_restored.state().investigation_cases.front().journal.back().entry_id = "forged-close-id";
+    std::stringstream forged_journal_save(std::ios::in | std::ios::out | std::ios::binary);
+    bool rejected_journal_identity_tampering = false;
+    try {
+        save_world(case_restored, forged_journal_save);
+    } catch (const std::invalid_argument&) {
+        rejected_journal_identity_tampering = true;
+    }
+    assert(rejected_journal_identity_tampering);
+    case_restored.state().investigation_cases.front().journal.back().entry_id
+        = "case:case-incident-1:closed:14";
+    case_restored.state().investigation_cases.front().journal.back().reason = "   ";
+    std::stringstream blank_reason_save(std::ios::in | std::ios::out | std::ios::binary);
+    bool rejected_blank_persisted_reason = false;
+    try {
+        save_world(case_restored, blank_reason_save);
+    } catch (const std::invalid_argument&) {
+        rejected_blank_persisted_reason = true;
+    }
+    assert(rejected_blank_persisted_reason);
+
+
     const auto restored_frame = dual_clock_restored.advance_frame(0.5, 2.0);
     assert(restored_frame.ticks.size() == 1U);
     assert(std::abs(dual_clock_restored.total_hours() - 2.0) < 1e-9);
@@ -423,24 +503,24 @@ int main() {
     witness_one.retention = 0.9;
     NPCMemory witness_two = witness_one;
     witness_two.witness_id = "witness-2";
-    const CriminalFile corroborated_file =
+    const CriminalFile independent_root_file =
         file_from_memories("player", {witness_one, witness_two});
-    assert(corroborated_file.charges.size() == 1);
-    assert(corroborated_file.charges[0].evidence == EvidenceKind::Corroborated);
-    assert(corroborated_file.charges[0].provable());
-    assert(corroborated_file.charges[0].sentence() == 10.0); // Python round(10.5) == 10.
+    assert(independent_root_file.charges.size() == 1);
+    assert(independent_root_file.charges[0].evidence == EvidenceKind::Corroborated);
+    assert(independent_root_file.charges[0].provable());
+    assert(independent_root_file.charges[0].sentence() == 10.0); // Python round(10.5) == 10.
     const Consequence arrest_result = consequence_for(
-        ActionTag::CrimeTheft, corroborated_file, pressured, "officer", 0.0, 0.0);
+        ActionTag::CrimeTheft, independent_root_file, pressured, "officer", 0.0, 0.0);
     assert(std::holds_alternative<Arrest>(arrest_result));
     const CriminalFile empty_file{"player"};
     const Consequence stop_result = consequence_for(
         ActionTag::CrimeTheft, empty_file, pressured, "officer", 0.0, 0.0);
     assert(std::holds_alternative<Stop>(stop_result));
     const Consequence ignored_result = consequence_for(
-        ActionTag::CrimeTheft, corroborated_file, pressured, "officer", 1.0, 0.5);
+        ActionTag::CrimeTheft, independent_root_file, pressured, "officer", 1.0, 0.5);
     assert(std::holds_alternative<std::monostate>(ignored_result));
 
-    CriminalFile plea_file = corroborated_file;
+    CriminalFile plea_file = independent_root_file;
     plea_file.charges.push_back(
         {ActionTag::CrimeAssault, EvidenceKind::SingleWitness, 0.7});
     const auto offer = plea_offer(plea_file);
@@ -552,9 +632,72 @@ int main() {
     assert(world.state().ongoing_events[0].severity == 0.4);
     assert(world.state().npcs[0].personal_stress > 0.0);
     assert(world.state().npcs[1].personal_stress > world.state().npcs[0].personal_stress);
+    assert(world.state().npcs[0].memories.front().root_evidence_id
+        != world.state().npcs[1].memories.front().root_evidence_id);
+    NPC investigator_npc;
+    investigator_npc.entity_id = "officer-1";
+    investigator_npc.district_id = "D1";
+    world.state().npcs.push_back(investigator_npc);
+    const auto& opened_case = world.open_investigation_case(
+        world.state().ongoing_events.front().event_id, 0);
+    assert(opened_case.status == InvestigationCaseStatus::Open);
+    bool rejected_blank_investigator = false;
+    try {
+        (void)world.assign_investigator(opened_case.case_id, "   ", "officer-1", 1);
+    } catch (const std::invalid_argument&) {
+        rejected_blank_investigator = true;
+    }
+    assert(rejected_blank_investigator);
+    (void)world.assign_investigator(opened_case.case_id, "officer-1", "officer-1", 1);
+    const std::string original_root = world.state().npcs[0].memories.front().root_evidence_id;
+    NPCMemory relayed_evidence = world.state().npcs[0].memories.front();
+    relayed_evidence.witness_id = "officer-1";
+    world.state().npcs.back().memories.push_back(relayed_evidence);
+    (void)world.collect_investigation_evidence(
+        opened_case.case_id, "officer-1", original_root, "officer-1", 2);
+    assert(world.state().investigation_cases.front().evidence.front().source_holder_id == "officer-1");
+    bool rejected_invented_root = false;
+    try {
+        (void)world.collect_investigation_evidence(
+            opened_case.case_id, "officer-1", "invented-witness-root", "officer-1", 2);
+    } catch (const std::invalid_argument&) {
+        rejected_invented_root = true;
+    }
+    assert(rejected_invented_root);
+    assert(world.state().investigation_cases.front().evidence.size() == 1U);
+    const auto& collected_journal_entry = world.state().investigation_cases.front().journal.back();
+    assert(collected_journal_entry.kind == InvestigationJournalKind::EvidenceCollected);
+    assert(collected_journal_entry.entry_id
+        == "case:" + opened_case.case_id + ":evidence:" + original_root);
+    assert(std::abs(collected_journal_entry.confidence
+        - world.state().investigation_cases.front().evidence.front().confidence) < 1e-9);
+    (void)world.identify_investigation_suspect(
+        opened_case.case_id, "player", "officer-1", 3);
+    bool rejected_blank_closure_reason = false;
+    try {
+        (void)world.close_investigation_case(
+            opened_case.case_id, "officer-1", "   ", 4);
+    } catch (const std::invalid_argument&) {
+        rejected_blank_closure_reason = true;
+    }
+    assert(rejected_blank_closure_reason);
+    const auto& closed_case = world.close_investigation_case(
+        opened_case.case_id, "officer-1", "referred for prosecution", 4);
+    assert(closed_case.status == InvestigationCaseStatus::Closed);
+    assert(closed_case.suspect_id == "player");
+    assert(closed_case.journal.size() == 5U);
+    bool rejected_closed_case_mutation = false;
+    try {
+        (void)world.assign_investigator(opened_case.case_id, "officer-1", "officer-1", 5);
+    } catch (const std::logic_error&) {
+        rejected_closed_case_mutation = true;
+    }
+    assert(rejected_closed_case_mutation);
     const Conversation world_conversation = world.talk("listener", "speaker");
     assert(world_conversation.transferred.size() == 1);
-    assert(world.state().npcs[1].memories.size() == 1);
+    assert(world.state().npcs[1].memories.size() == 2);
+    assert(world.state().npcs[1].memories[0].root_evidence_id
+        != world.state().npcs[1].memories[1].root_evidence_id);
     assert(world.state().npcs[0].beliefs.size() == 1);
     assert(world.state().npcs[0].beliefs[0].directly_observed);
     // The listener was also present at the event, so their belief is first-hand.
@@ -584,6 +727,12 @@ int main() {
     world.state().npcs.push_back(contradictor);
     const Conversation conflicting_story = world.talk("listener", "contradictor");
     assert(conflicting_story.transferred.size() == 1);
+    world.state().npcs[0].memories.front().retention = 0.0;
+    const CriminalFile secured_case_file =
+        world.build_criminal_file_from_case(opened_case.case_id);
+    assert(secured_case_file.player_id == "player");
+    assert(secured_case_file.charges.size() == 1U);
+    assert(secured_case_file.charges.front().action_tag == ActionTag::CrimeTheft);
     const NPC& belief_listener = world.state().npcs[1];
     assert(belief_listener.beliefs.size() == 2);
     assert(belief_listener.beliefs[0].confidence < first_account_confidence);
@@ -768,6 +917,122 @@ int main() {
     const Consequence world_arrest =
         world.resolve_offence("D1", "player", ActionTag::CrimeTheft, "officer", world_file);
     assert(std::holds_alternative<Arrest>(world_arrest));
+    const CriminalFile first_incident_file = world.build_criminal_file("player", "event-1");
+    assert(first_incident_file.charges.size() == 1U);
+    assert(first_incident_file.charges.front().action_tag == ActionTag::CrimeTheft);
+    assert(first_incident_file.charges.front().evidence == EvidenceKind::Corroborated);
+
+    // A later offence with the same actor and action is a separate case. Its
+    // file must not inherit the first incident's two independent witnesses.
+    // Use a copy so this focused scenario does not advance the shared fixture's
+    // simulation clock or perturb the deterministic-world assertions below.
+    SimulationWorld incident_world = world;
+    (void)incident_world.advance(1.0);
+    assert(incident_world.record_witnessed_action(
+        "player", ActionTag::CrimeTheft, scene_description, {"speaker"}) == 1U);
+    const CriminalFile second_incident_file =
+        incident_world.build_criminal_file("player", "event-2");
+    assert(second_incident_file.charges.size() == 1U);
+    assert(second_incident_file.charges.front().evidence == EvidenceKind::SingleWitness);
+    const Consequence incident_police_response =
+        incident_world.resolve_criminal_incident("event-2", "incident-officer");
+    assert(std::holds_alternative<Arrest>(incident_police_response));
+    assert(std::get<Arrest>(incident_police_response).charge.action_tag == ActionTag::CrimeTheft);
+
+    bool missing_incident_rejected = false;
+    try {
+        (void)incident_world.build_criminal_file("player", "event-missing");
+    } catch (const std::out_of_range&) {
+        missing_incident_rejected = true;
+    }
+    assert(missing_incident_rejected);
+    bool wrong_incident_actor_rejected = false;
+    try {
+        (void)incident_world.build_criminal_file("another-actor", "event-1");
+    } catch (const std::invalid_argument&) {
+        wrong_incident_actor_rejected = true;
+    }
+    assert(wrong_incident_actor_rejected);
+
+    // Identical offences in the same simulation hour still receive distinct
+    // roots. A relay from the second event cannot enter the first file or
+    // advance the first event's investigation.
+    WorldState same_hour_state;
+    District same_hour_district;
+    same_hour_district.district_id = "same-hour-district";
+    same_hour_district.security_presence = 1.0;
+    same_hour_state.districts.push_back(same_hour_district);
+    NPC same_hour_actor;
+    same_hour_actor.entity_id = "same-hour-actor";
+    same_hour_actor.district_id = "same-hour-district";
+    NPC same_hour_witness_a;
+    same_hour_witness_a.entity_id = "same-hour-witness-a";
+    same_hour_witness_a.district_id = "same-hour-district";
+    NPC same_hour_witness_b;
+    same_hour_witness_b.entity_id = "same-hour-witness-b";
+    same_hour_witness_b.district_id = "same-hour-district";
+    same_hour_state.npcs = {
+        same_hour_actor, same_hour_witness_a, same_hour_witness_b};
+    // Start just before the daily boundary so evidence is still fresh when
+    // the investigation tick evaluates it.
+    SimulationWorld same_hour_world(std::move(same_hour_state), 23.0, 13U);
+    assert(same_hour_world.record_witnessed_action(
+        "same-hour-actor", ActionTag::CrimeTheft, scene_description,
+        {"same-hour-witness-a"}) == 1U);
+    assert(same_hour_world.record_witnessed_action(
+        "same-hour-actor", ActionTag::CrimeTheft, scene_description,
+        {"same-hour-witness-b"}) == 1U);
+    const auto& same_hour_memories = same_hour_world.state().npcs;
+    assert(same_hour_memories[1].memories.front().root_evidence_id
+        != same_hour_memories[2].memories.front().root_evidence_id);
+    NPCMemory same_hour_relay = same_hour_memories[2].memories.front();
+    same_hour_relay.witness_id = "same-hour-witness-a";
+    same_hour_world.state().npcs[1].memories.push_back(same_hour_relay);
+    const CriminalFile same_hour_first_file =
+        same_hour_world.build_criminal_file("same-hour-actor", "event-1");
+    const CriminalFile same_hour_second_file =
+        same_hour_world.build_criminal_file("same-hour-actor", "event-2");
+    assert(same_hour_first_file.charges.size() == 1U);
+    assert(same_hour_second_file.charges.size() == 1U);
+    assert(same_hour_first_file.charges.front().evidence == EvidenceKind::SingleWitness);
+    assert(same_hour_second_file.charges.front().evidence == EvidenceKind::SingleWitness);
+    same_hour_world.state().npcs[1].memories.clear();
+    (void)same_hour_world.advance(1.0);
+    assert(same_hour_world.state().ongoing_events[0].investigation_progress == 0.0);
+    assert(same_hour_world.state().ongoing_events[1].investigation_progress > 0.0);
+
+    // A witness to an earlier theft cannot advance an unrelated later
+    // investigation merely because the actor and action tag happen to match.
+    WorldState stale_evidence_state;
+    District stale_evidence_district;
+    stale_evidence_district.district_id = "stale-district";
+    stale_evidence_district.security_presence = 1.0;
+    stale_evidence_state.districts.push_back(stale_evidence_district);
+    NPC stale_actor;
+    stale_actor.entity_id = "stale-actor";
+    stale_actor.district_id = "stale-district";
+    NPC stale_witness;
+    stale_witness.entity_id = "stale-witness";
+    stale_witness.district_id = "stale-district";
+    NPCMemory prior_theft;
+    prior_theft.witness_id = "stale-witness";
+    prior_theft.target_entity_id = "stale-actor";
+    prior_theft.action_tag = ActionTag::CrimeTheft;
+    prior_theft.timestamp_hour = 0.0;
+    prior_theft.retention = 1.0;
+    stale_witness.memories.push_back(prior_theft);
+    stale_evidence_state.npcs = {stale_actor, stale_witness};
+    OngoingEvent later_theft;
+    later_theft.event_id = "later-theft";
+    later_theft.district_id = "stale-district";
+    later_theft.actor_id = "stale-actor";
+    later_theft.action_tag = ActionTag::CrimeTheft;
+    later_theft.created_hour = 24.0;
+    later_theft.witness_ids = {"stale-witness"};
+    stale_evidence_state.ongoing_events.push_back(later_theft);
+    SimulationWorld stale_evidence_world(std::move(stale_evidence_state), 24.0, 7U);
+    (void)stale_evidence_world.advance(24.0);
+    assert(stale_evidence_world.state().ongoing_events.front().investigation_progress == 0.0);
 
     FixerNetwork world_network;
     world_network.district_id = "D1";
@@ -2214,5 +2479,28 @@ int main() {
     assert(relay_resumed.information_ledger().lineage_for_claim(
         received_claims.front().claim_id).size() == 3U);
 
+    // Retelling one witness account into several NPC memories must not turn
+    // one observation into corroborated legal evidence.
+    NPCMemory original_report;
+    original_report.witness_id = "root-witness";
+    original_report.target_entity_id = "suspect";
+    original_report.retention = 0.95;
+    original_report.action_tag = ActionTag::CrimeTheft;
+    original_report.root_evidence_id = "incident-1:root-witness";
+    NPCMemory relayed_report = original_report;
+    relayed_report.witness_id = "relay-recipient";
+    const CriminalFile root_relay_only_file = file_from_memories(
+        "suspect", {original_report, relayed_report});
+    assert(root_relay_only_file.charges.size() == 1U);
+    assert(root_relay_only_file.charges.front().evidence == EvidenceKind::SingleWitness);
+
+    NPCMemory independent_report = original_report;
+    independent_report.witness_id = "independent-witness";
+    independent_report.root_evidence_id = "incident-1:independent-witness";
+    const CriminalFile independent_roots_corroborated_file = file_from_memories(
+        "suspect", {original_report, relayed_report, independent_report});
+    assert(independent_roots_corroborated_file.charges.size() == 1U);
+    assert(independent_roots_corroborated_file.charges.front().evidence == EvidenceKind::Corroborated);
+    
 return 0;
 }
