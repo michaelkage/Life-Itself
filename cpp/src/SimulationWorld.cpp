@@ -1600,7 +1600,7 @@ const InvestigationCase& SimulationWorld::open_investigation_case(
     item.case_id = incident_id;
     item.actor_id = event->actor_id;
     item.opened_tick = tick;
-    item.journal.push_back({0, InvestigationJournalKind::Opened, tick, "system", "", "", ""});
+    item.journal.push_back({0, InvestigationJournalKind::Opened, tick, "", "", "", "", "case:" + case_id + ":opened", 0.0});
     state_.investigation_cases.push_back(std::move(item));
     return state_.investigation_cases.back();
 }
@@ -1627,7 +1627,8 @@ const InvestigationCase& SimulationWorld::assign_investigator(
         throw std::invalid_argument("investigation journal ticks must be monotonic");
     item->investigator_id = investigator_id;
     item->journal.push_back({item->journal.size(), InvestigationJournalKind::Assigned,
-        tick, assigned_by_id, investigator_id, "", ""});
+        tick, assigned_by_id, investigator_id, "", "",
+        "case:" + case_id + ":assign:" + std::to_string(tick) + ":" + investigator_id, 0.0});
     return *item;
 }
 
@@ -1678,7 +1679,9 @@ const InvestigationCase& SimulationWorld::collect_investigation_evidence(
     item->evidence.push_back({root_evidence_id, source_holder_id, collected_by_id,
         tick, std::clamp(memory->retention, 0.0, 1.0)});
     item->journal.push_back({item->journal.size(), InvestigationJournalKind::EvidenceCollected,
-        tick, collected_by_id, source_holder_id, root_evidence_id, ""});
+        tick, collected_by_id, source_holder_id, root_evidence_id, "",
+        "case:" + case_id + ":evidence:" + root_evidence_id,
+        std::clamp(memory->retention, 0.0, 1.0)});
     return *item;
 }
 
@@ -1699,7 +1702,8 @@ const InvestigationCase& SimulationWorld::identify_investigation_suspect(
         throw std::invalid_argument("investigation journal ticks must be monotonic");
     item->suspect_id = suspect_id;
     item->journal.push_back({item->journal.size(), InvestigationJournalKind::SuspectIdentified,
-        tick, identified_by_id, suspect_id, "", ""});
+        tick, identified_by_id, suspect_id, "", "",
+        "case:" + case_id + ":suspect:" + std::to_string(tick) + ":" + suspect_id, 0.0});
     return *item;
 }
 
@@ -1721,7 +1725,8 @@ const InvestigationCase& SimulationWorld::close_investigation_case(
     item->closed_tick = tick;
     item->closure_reason = std::move(reason);
     item->journal.push_back({item->journal.size(), InvestigationJournalKind::Closed,
-        tick, closed_by_id, "", "", item->closure_reason});
+        tick, closed_by_id, "", "", item->closure_reason,
+        "case:" + case_id + ":closed:" + std::to_string(tick), 0.0});
     return *item;
 }
 
