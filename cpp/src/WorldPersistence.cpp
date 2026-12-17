@@ -822,14 +822,43 @@ void write_investigation_cases(std::ostream& out, const WorldState& state) {
         }
         write_count(out, item.journal.size());
         std::int64_t previous_tick = -1;
+        std::set<std::string> entry_ids;
         for (std::size_t index = 0; index < item.journal.size(); ++index) {
             const auto& entry = item.journal[index];
+            const bool confidence_valid = std::isfinite(entry.confidence)
+                && entry.confidence >= 0.0 && entry.confidence <= 1.0;
+            bool payload_valid = false;
+            switch (entry.kind) {
+                case InvestigationJournalKind::Opened:
+                    payload_valid = entry.actor_id.empty() && entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && entry.reason.empty()
+                        && entry.confidence == 0.0;
+                    break;
+                case InvestigationJournalKind::Assigned:
+                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && entry.reason.empty()
+                        && entry.confidence == 0.0;
+                    break;
+                case InvestigationJournalKind::EvidenceCollected:
+                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                        && !entry.evidence_root_id.empty() && entry.reason.empty()
+                        && confidence_valid;
+                    break;
+                case InvestigationJournalKind::SuspectIdentified:
+                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && entry.reason.empty()
+                        && entry.confidence == 0.0;
+                    break;
+                case InvestigationJournalKind::Closed:
+                    payload_valid = !entry.actor_id.empty() && entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && !entry.reason.empty()
+                        && entry.confidence == 0.0;
+                    break;
+            }
             if (entry.sequence != index || entry.tick < item.opened_tick
                 || entry.tick < previous_tick || entry.entry_id.empty()
-                || !std::isfinite(entry.confidence) || entry.confidence < 0.0
-                || entry.confidence > 1.0
-                || (entry.kind != InvestigationJournalKind::Opened && entry.actor_id.empty())) {
-                throw std::invalid_argument("invalid investigation journal ordering");
+                || !entry_ids.insert(entry.entry_id).second || !confidence_valid || !payload_valid) {
+                throw std::invalid_argument("invalid investigation journal ordering or transition payload");
             }
             previous_tick = entry.tick;
             write_u64(out, entry.sequence);
@@ -890,6 +919,7 @@ void read_investigation_cases(std::istream& in, WorldState& state, std::uint32_t
         }
         const auto journal_count = read_count(in);
         std::int64_t previous_tick = -1;
+        std::set<std::string> entry_ids;
         for (std::uint32_t j = 0; j < journal_count; ++j) {
             InvestigationJournalEntry entry;
             entry.sequence = read_u64(in);
@@ -930,12 +960,40 @@ void read_investigation_cases(std::istream& in, WorldState& state, std::uint32_t
                         break;
                 }
             }
+            const bool confidence_valid = std::isfinite(entry.confidence)
+                && entry.confidence >= 0.0 && entry.confidence <= 1.0;
+            bool payload_valid = false;
+            switch (entry.kind) {
+                case InvestigationJournalKind::Opened:
+                    payload_valid = entry.actor_id.empty() && entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && entry.reason.empty()
+                        && entry.confidence == 0.0;
+                    break;
+                case InvestigationJournalKind::Assigned:
+                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && entry.reason.empty()
+                        && entry.confidence == 0.0;
+                    break;
+                case InvestigationJournalKind::EvidenceCollected:
+                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                        && !entry.evidence_root_id.empty() && entry.reason.empty()
+                        && confidence_valid;
+                    break;
+                case InvestigationJournalKind::SuspectIdentified:
+                    payload_valid = !entry.actor_id.empty() && !entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && entry.reason.empty()
+                        && entry.confidence == 0.0;
+                    break;
+                case InvestigationJournalKind::Closed:
+                    payload_valid = !entry.actor_id.empty() && entry.subject_id.empty()
+                        && entry.evidence_root_id.empty() && !entry.reason.empty()
+                        && entry.confidence == 0.0;
+                    break;
+            }
             if (entry.sequence != j || entry.tick < item.opened_tick
                 || entry.tick < previous_tick || entry.entry_id.empty()
-                || !std::isfinite(entry.confidence) || entry.confidence < 0.0
-                || entry.confidence > 1.0
-                || (entry.kind != InvestigationJournalKind::Opened && entry.actor_id.empty()))
-                throw std::runtime_error("invalid investigation journal ordering");
+                || !entry_ids.insert(entry.entry_id).second || !confidence_valid || !payload_valid)
+                throw std::runtime_error("invalid investigation journal ordering or transition payload");
             previous_tick = entry.tick;
             item.journal.push_back(std::move(entry));
         }
