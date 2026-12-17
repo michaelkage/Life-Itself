@@ -349,20 +349,38 @@ class InvestigationCaseLedger:
     @classmethod
     def from_json(cls, payload: str, events: WorldEventLedger) -> "InvestigationCaseLedger":
         try:
-            raw = json.loads(payload)
+            def reject_duplicate_keys(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError(f"duplicate JSON object key: {key}")
+                    result[key] = value
+                return result
+
+            raw = json.loads(payload, object_pairs_hook=reject_duplicate_keys)
             if (not isinstance(raw, dict)
+                    or set(raw) != {"schema_version", "entries"}
                     or isinstance(raw.get("schema_version"), bool)
                     or not isinstance(raw.get("schema_version"), int)
                     or raw.get("schema_version") != cls.SCHEMA_VERSION):
                 raise ValueError("unsupported investigation case schema version")
             if not isinstance(raw.get("entries"), list):
                 raise ValueError("investigation entries must be a list")
-            entries = tuple(InvestigationJournalEntry(
-                entry_id=item["entry_id"], case_id=item["case_id"], tick=item["tick"],
-                kind=InvestigationEventKind(item["kind"]), actor_id=item.get("actor_id", ""),
-                subject_id=item.get("subject_id", ""), root_evidence_id=item.get("root_evidence_id", ""),
-                confidence=item.get("confidence", 0.0), reason=item.get("reason", ""),
-            ) for item in raw["entries"])
+            entry_fields = {
+                "entry_id", "case_id", "tick", "kind", "actor_id",
+                "subject_id", "root_evidence_id", "confidence", "reason",
+            }
+            entries_list = []
+            for item in raw["entries"]:
+                if not isinstance(item, dict) or set(item) != entry_fields:
+                    raise ValueError("investigation journal entry has an invalid shape")
+                entries_list.append(InvestigationJournalEntry(
+                    entry_id=item["entry_id"], case_id=item["case_id"], tick=item["tick"],
+                    kind=InvestigationEventKind(item["kind"]), actor_id=item["actor_id"],
+                    subject_id=item["subject_id"], root_evidence_id=item["root_evidence_id"],
+                    confidence=item["confidence"], reason=item["reason"],
+                ))
+            entries = tuple(entries_list)
             return cls(events, entries)
         except ValueError:
             raise
