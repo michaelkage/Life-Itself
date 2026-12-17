@@ -608,8 +608,20 @@ int main() {
     assert(opened_case.status == InvestigationCaseStatus::Open);
     (void)world.assign_investigator(opened_case.case_id, "officer-1", "officer-1", 1);
     const std::string original_root = world.state().npcs[0].memories.front().root_evidence_id;
+    NPCMemory relayed_evidence = world.state().npcs[0].memories.front();
+    relayed_evidence.witness_id = "officer-1";
+    world.state().npcs.back().memories.push_back(relayed_evidence);
     (void)world.collect_investigation_evidence(
-        opened_case.case_id, "speaker", original_root, "officer-1", 2);
+        opened_case.case_id, "officer-1", original_root, "officer-1", 2);
+    assert(world.state().investigation_cases.front().evidence.front().source_holder_id == "officer-1");
+    bool rejected_invented_root = false;
+    try {
+        (void)world.collect_investigation_evidence(
+            opened_case.case_id, "officer-1", "invented-witness-root", "officer-1", 2);
+    } catch (const std::invalid_argument&) {
+        rejected_invented_root = true;
+    }
+    assert(rejected_invented_root);
     assert(world.state().investigation_cases.front().evidence.size() == 1U);
     (void)world.identify_investigation_suspect(
         opened_case.case_id, "player", "officer-1", 3);
