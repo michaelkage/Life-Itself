@@ -871,6 +871,21 @@ void write_investigation_cases(std::ostream& out, const WorldState& state) {
             write_string(out, entry.entry_id);
             write_double(out, entry.confidence);
         }
+        for (const auto& evidence : item.evidence) {
+            const auto journal_entry = std::find_if(
+                item.journal.begin(), item.journal.end(),
+                [&evidence](const InvestigationJournalEntry& entry) {
+                    return entry.kind == InvestigationJournalKind::EvidenceCollected
+                        && entry.evidence_root_id == evidence.root_evidence_id;
+                });
+            if (journal_entry == item.journal.end()
+                || journal_entry->actor_id != evidence.collected_by_id
+                || journal_entry->subject_id != evidence.source_holder_id
+                || journal_entry->tick != evidence.collected_tick
+                || journal_entry->confidence != evidence.confidence) {
+                throw std::invalid_argument("investigation evidence and journal provenance disagree");
+            }
+        }
     }
 }
 
@@ -996,6 +1011,21 @@ void read_investigation_cases(std::istream& in, WorldState& state, std::uint32_t
                 throw std::runtime_error("invalid investigation journal ordering or transition payload");
             previous_tick = entry.tick;
             item.journal.push_back(std::move(entry));
+        }
+        for (const auto& evidence : item.evidence) {
+            const auto journal_entry = std::find_if(
+                item.journal.begin(), item.journal.end(),
+                [&evidence](const InvestigationJournalEntry& entry) {
+                    return entry.kind == InvestigationJournalKind::EvidenceCollected
+                        && entry.evidence_root_id == evidence.root_evidence_id;
+                });
+            if (journal_entry == item.journal.end()
+                || journal_entry->actor_id != evidence.collected_by_id
+                || journal_entry->subject_id != evidence.source_holder_id
+                || journal_entry->tick != evidence.collected_tick
+                || journal_entry->confidence != evidence.confidence) {
+                throw std::runtime_error("investigation evidence and journal provenance disagree");
+            }
         }
         const auto event = std::find_if(state.ongoing_events.begin(), state.ongoing_events.end(),
             [&item](const OngoingEvent& candidate) { return candidate.event_id == item.case_id; });
