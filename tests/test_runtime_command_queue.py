@@ -70,10 +70,11 @@ class RuntimeCommandQueueTests(unittest.TestCase):
 
     def test_live_lease_can_be_renewed_but_expired_lease_cannot(self):
         self.queue.enqueue("owner", "campaign-a", self.command("renew-1"))
-        lease = self.queue.claim_next("renew-worker", lease_seconds=0.05)
-        time.sleep(0.02)
-        expires_at = self.queue.renew_lease(lease, lease_seconds=0.2)
-        self.assertGreater(expires_at, time.time() + 0.1)
+        # Keep a generous initial lease so a loaded CI runner cannot expire it
+        # before the renewal call is scheduled.
+        lease = self.queue.claim_next("renew-worker", lease_seconds=1.0)
+        expires_at = self.queue.renew_lease(lease, lease_seconds=0.5)
+        self.assertGreater(expires_at, time.time() + 0.4)
         time.sleep(0.06)
         self.queue.complete(lease, new_revision=1, snapshot={"tick": 1})
 
