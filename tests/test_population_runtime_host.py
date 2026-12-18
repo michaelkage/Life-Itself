@@ -129,6 +129,13 @@ class PopulationLoopCommandExecutorTests(unittest.TestCase):
         self.assertEqual(execution.snapshot["clock"]["tick"], 0)
 
 
+
+    def test_roster_mapping_cannot_be_rebound_away_from_checkpoint_participants(self):
+        self.roster = {"npc-b": NPC("npc-b")}
+        with self.assertRaisesRegex(CommandExecutionError, "must be mutated in place"):
+            self.execute({"commandId": "pause-roster", "type": "pause"})
+        self.assertEqual(self.loop._results, {})
+
     def test_snapshot_factory_cannot_publish_a_divergent_clock(self):
         original = self.executor.snapshot_factory
 
