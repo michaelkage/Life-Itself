@@ -107,6 +107,7 @@ class RuntimeCommandQueueTests(unittest.TestCase):
             base_tick_seconds=1.0, command_id_factory=lambda: "auto-tick-1",
         )
         self.assertTrue(driver.poll_once())
+        driver._next_due = 0.0  # Force a due poll to exercise the atomic pending-command guard.
         self.assertFalse(driver.poll_once())
         self.assertEqual(
             self.queue.get_command("owner", "clock-campaign", "auto-tick-1").status,
