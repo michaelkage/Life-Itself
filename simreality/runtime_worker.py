@@ -176,6 +176,17 @@ class PopulationLoopCommandExecutor:
             raise TypeError("entity_inspector must be callable or None")
         if population_loop.transaction_coordinator is None:
             raise ValueError("production population command execution requires a durable whole-tick transaction coordinator")
+        initial_roster = roster_provider()
+        from .model import NPC
+        if not isinstance(initial_roster, Mapping) or any(
+            not isinstance(npc_id, str) or not isinstance(npc, NPC) or npc.entity_id != npc_id
+            for npc_id, npc in initial_roster.items()
+        ):
+            raise TypeError("roster_provider must return a stable mapping of NPC IDs to matching NPC instances")
+        # Checkpoint participants capture the roster mapping and NPC objects by
+        # reference. Rebinding that mapping would silently exclude live state from
+        # rollback and recovery, so roster membership must be updated in place.
+        self._roster = initial_roster
         # Recover committed participant checkpoints and abort any interrupted PREPARED
         # tick before this executor is allowed to accept work.
         population_loop.transaction_coordinator.recover()
@@ -291,8 +302,11 @@ class PopulationLoopCommandExecutor:
         if run_state not in {"stopped", "paused", "running", "faulted"}:
             raise CommandExecutionError("INVALID_RUN_STATE", "Campaign run state is invalid.")
         roster = self.roster_provider()
-        if not isinstance(roster, Mapping):
-            raise CommandExecutionError("INVALID_ROSTER", "Roster provider must return an NPC mapping.")
+        if roster is not self._roster:
+            raise CommandExecutionError(
+                "ROSTER_REBOUND",
+                "The population roster mapping is checkpoint-bound and must be mutated in place, not replaced.",
+            )
         kind = command.get("type")
         result: dict[str, object] = {"commandId": command.get("commandId"), "type": kind}
 
