@@ -41,16 +41,16 @@ class NPCRosterTransition:
 
     births: tuple[NPCBirth, ...] = ()
     retirements: tuple[NPCRetirement, ...] = ()
-    expected_active_ids: tuple[str, ...] = ()
+    expected_active_ids: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.births, tuple) or any(not isinstance(item, NPCBirth) for item in self.births):
             raise TypeError("births must be a tuple of NPCBirth values")
         if not isinstance(self.retirements, tuple) or any(not isinstance(item, NPCRetirement) for item in self.retirements):
             raise TypeError("retirements must be a tuple of NPCRetirement values")
-        if (not isinstance(self.expected_active_ids, tuple)
+        if (self.expected_active_ids is not None and (not isinstance(self.expected_active_ids, tuple)
                 or any(not isinstance(value, str) or not value.strip() for value in self.expected_active_ids)
-                or tuple(sorted(set(self.expected_active_ids))) != self.expected_active_ids):
+                or tuple(sorted(set(self.expected_active_ids))) != self.expected_active_ids)):
             raise ValueError("expected_active_ids must be a unique, sorted tuple of non-empty IDs")
         birth_ids = [item.state.entity_id for item in self.births]
         retirement_ids = [item.entity_id for item in self.retirements]
@@ -89,7 +89,7 @@ def apply_npc_roster_transition(
     ):
         raise ValueError("roster must map each NPC entity ID to its matching NPC instance")
 
-    if transition.expected_active_ids and tuple(sorted(roster)) != transition.expected_active_ids:
+    if transition.expected_active_ids is not None and tuple(sorted(roster)) != transition.expected_active_ids:
         raise ValueError("NPC roster does not match the transition expected_active_ids")
     birth_ids = tuple(sorted(item.state.entity_id for item in transition.births))
     retirement_ids = tuple(sorted(item.entity_id for item in transition.retirements))
