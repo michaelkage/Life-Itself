@@ -269,6 +269,12 @@ class PopulationExecutionLoop:
             "npc_ids": tuple(sorted(npcs)) if isinstance(npcs, Mapping) else npcs,
             "kwargs": normalized_kwargs,
         }
+        # Preserve the rich in-memory result for same-process retries while
+        # still validating the full request signature. After process restart,
+        # the transaction journal returns its canonical JSON result envelope;
+        # it must never rerun mutating tick phases merely to rebuild a result.
+        if tick in self._results:
+            return self._run_tick_untransactional(tick, minute_of_day, npcs, **normalized_kwargs)
         try:
             return self.transaction_coordinator.execute(
                 tick, request,
