@@ -19,6 +19,7 @@ class NPCRosterLifecycleTests(unittest.TestCase):
                 NPCBirth(NPCStateSnapshot.capture(NPC("new-a"))),
             ),
             retirements=(NPCRetirement("retired"),),
+            expected_active_ids=("retired", "survivor"),
         )
 
         result = apply_npc_roster_transition(roster, transition)
@@ -34,7 +35,9 @@ class NPCRosterLifecycleTests(unittest.TestCase):
         survivor = NPC("survivor")
         roster = {"survivor": survivor}
         before = dict(roster)
-        invalid = NPCRosterTransition(retirements=(NPCRetirement("missing"),))
+        invalid = NPCRosterTransition(
+            retirements=(NPCRetirement("missing"),), expected_active_ids=("survivor",),
+        )
 
         with self.assertRaisesRegex(ValueError, "active entity"):
             apply_npc_roster_transition(roster, invalid)
@@ -46,6 +49,7 @@ class NPCRosterLifecycleTests(unittest.TestCase):
         roster = {"survivor": NPC("survivor")}
         transition = NPCRosterTransition(
             births=(NPCBirth(NPCStateSnapshot.capture(NPC("survivor"))),),
+            expected_active_ids=("survivor",),
         )
         with self.assertRaisesRegex(ValueError, "reuse an active"):
             apply_npc_roster_transition(roster, transition)
@@ -56,6 +60,7 @@ class NPCRosterLifecycleTests(unittest.TestCase):
             NPCRosterTransition(
                 births=(NPCBirth(state),),
                 retirements=(NPCRetirement("same"),),
+                expected_active_ids=(),
             )
 
 
