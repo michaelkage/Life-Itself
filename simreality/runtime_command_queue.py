@@ -185,6 +185,56 @@ class SQLiteCommandQueue:
                 return ack
             except BaseException: db.rollback(); raise
 
+    def enqueue_if_idle(self, account_id, campaign_id, command):
+        """Atomically enqueue one autonomous tick only when the campaign queue is idle.
+
+        This prevents multiple clock drivers from building an unbounded tick backlog
+        and serializes autonomous ticks behind already accepted player commands.
+        """
+        _identifier(account_id, "account_id")
+        _identifier(campaign_id, "campaign_id")
+        payload = validate_command(command)
+        if payload["type"] != "advance" or payload["ticks"] != 1:
+            raise ValueError("autonomous clock commands must advance exactly one tick")
+        encoded = _json(payload)
+        digest, now = hashlib.sha256(encoded.encode()).hexdigest(), time.time()
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                campaign = db.execute("""SELECT c.revision,m.can_command FROM runtime_campaigns c
+                    JOIN runtime_campaign_members m ON m.campaign_id=c.campaign_id
+                    WHERE c.campaign_id=? AND m.account_id=?""",
+                    (campaign_id, account_id)).fetchone()
+                if campaign is None:
+                    raise NotFound("campaign not found")
+                if not campaign["can_command"]:
+                    raise Forbidden("account is not allowed to issue campaign commands")
+                existing = db.execute("""SELECT payload_hash,accepted_at_revision FROM runtime_commands
+                    WHERE campaign_id=? AND account_id=? AND command_id=?""",
+                    (campaign_id, account_id, payload["commandId"])).fetchone()
+                if existing is not None:
+                    if existing["payload_hash"] != digest:
+                        raise IdempotencyConflict("command ID was already used with a different payload")
+                    db.commit()
+                    return CommandAcknowledgement(payload["commandId"], True, existing["accepted_at_revision"])
+                pending = db.execute("""SELECT 1 FROM runtime_commands
+                    WHERE campaign_id=? AND status IN ('queued','leased') LIMIT 1""",
+                    (campaign_id,)).fetchone()
+                if pending is not None:
+                    db.commit()
+                    return None
+                db.execute("""INSERT INTO runtime_commands(command_id,account_id,campaign_id,payload_json,payload_hash,
+                    status,accepted_at_revision,created_at,updated_at)
+                    VALUES(?,?,?,?,?,'queued',?,?,?)""",
+                    (payload["commandId"], account_id, campaign_id, encoded, digest,
+                     campaign["revision"], now, now))
+                acknowledgement = CommandAcknowledgement(payload["commandId"], True, campaign["revision"])
+                db.commit()
+                return acknowledgement
+            except BaseException:
+                db.rollback()
+                raise
+
     def claim_next(self, worker_id, *, lease_seconds=30.0, now=None):
         _identifier(worker_id, "worker_id")
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int,float)) or not math.isfinite(lease_seconds) or lease_seconds <= 0:
