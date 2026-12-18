@@ -12,6 +12,8 @@ from simreality import (
     TransactionParticipant,
 )
 from simreality.model import NPC
+from simreality.npc_lifecycle import NPCBirth, NPCRetirement, NPCRosterTransition
+from simreality.npc_save_state import NPCStateSnapshot
 from simreality.routine_execution import RoutineExecutionLedger
 from simreality.routines import RoutineBook
 from simreality.simulation_tick import SimulationTickCoordinator
@@ -104,6 +106,33 @@ class PopulationLoopCommandExecutorTests(unittest.TestCase):
         self.assertEqual(execution.result["advancedTicks"], 1)
         self.assertEqual(self.inputs, [(1, 1, "step-1")])
         self.assertEqual(self.loop._results[1].processed_npc_ids, ("npc-a",))
+
+    def test_authoritative_tick_inputs_apply_roster_transition_and_replay_without_reapplying(self):
+        transition = NPCRosterTransition(
+            births=(NPCBirth(NPCStateSnapshot.capture(NPC("npc-b"))),),
+            retirements=(NPCRetirement("npc-a"),),
+            expected_active_ids=("npc-a",),
+        )
+
+        def lifecycle_inputs(tick, minute, command):
+            self.inputs.append((tick, minute, command["commandId"]))
+            return PopulationTickInputs(
+                minute,
+                {"outcome_samples": {}, "roster_transition": transition},
+            )
+
+        self.executor.tick_input_provider = lifecycle_inputs
+        first = self.execute({"commandId": "lifecycle-1", "type": "advance", "ticks": 1})
+        self.assertEqual(set(self.roster), {"npc-b"})
+        self.assertEqual(first.snapshot["population"]["total"], 1)
+
+        # Simulate queue redelivery after the population journal committed but
+        # before the command queue could publish its snapshot revision.
+        replay = self.execute({"commandId": "lifecycle-1", "type": "advance", "ticks": 1})
+        self.assertEqual(set(self.roster), {"npc-b"})
+        self.assertEqual(replay.snapshot["population"]["total"], 1)
+        self.assertEqual(len(self.inputs), 2)
+        self.assertEqual(len(self.loop.transaction_coordinator.journal_snapshot()), 1)
 
     def test_batch_advance_is_rejected_before_mutating_simulation(self):
         with self.assertRaisesRegex(CommandExecutionError, "one durable population tick"):
