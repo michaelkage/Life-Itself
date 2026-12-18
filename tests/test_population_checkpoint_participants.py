@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 
 from simreality.model import NPC, NPCMemory, ActionTag, Description
+from simreality.npc_save_state import NPCStateSnapshot
+from simreality.npc_lifecycle import NPCBirth, NPCRetirement, NPCRosterTransition, apply_npc_roster_transition
 from simreality.population_checkpoint_participants import build_population_transaction_participants
 from simreality.population_transaction import PopulationTickTransactionCoordinator
 from simreality.population_budget import PopulationBudgetController
@@ -101,6 +103,73 @@ class PopulationCheckpointParticipantTests(unittest.TestCase):
             inventory_action_adapter=self.inventory_actions,
             population_budget_controller=self.budget_controller,
         )
+
+    def test_npc_roster_birth_and_retirement_recover_as_one_tick_participant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Path(directory) / "population.json"
+            survivor = self.npcs["npc-a"]
+            transaction = PopulationTickTransactionCoordinator(journal, self.participants)
+
+            def apply_lifecycle():
+                survivor.personal_stress = 4.25
+                lifecycle = apply_npc_roster_transition(
+                    self.npcs,
+                    NPCRosterTransition(
+                        births=(NPCBirth(NPCStateSnapshot.capture(NPC("npc-c"))),),
+                        retirements=(NPCRetirement("npc-b"),),
+                        expected_active_ids=("npc-a", "npc-b"),
+                    ),
+                )
+                return {"born": lifecycle.born_ids[0], "retired": lifecycle.retired_ids[0]}
+
+            result = transaction.execute(1, {"tick": 1, "lifecycle": "birth-retirement"}, apply_lifecycle)
+            self.assertEqual(result, {"born": "npc-c", "retired": "npc-b"})
+            self.assertEqual(set(self.npcs), {"npc-a", "npc-c"})
+            self.assertIs(self.npcs["npc-a"], survivor)
+
+            # Simulate a stale in-memory roster at process restart. Coordinator
+            # construction must reconcile it to the committed membership/state.
+            self.npcs.pop("npc-c")
+            self.npcs["npc-b"] = NPC("npc-b")
+            survivor.personal_stress = 99.0
+            restarted = PopulationTickTransactionCoordinator(journal, self.participants)
+            self.assertEqual(set(self.npcs), {"npc-a", "npc-c"})
+            self.assertIs(self.npcs["npc-a"], survivor)
+            self.assertEqual(survivor.personal_stress, 4.25)
+            self.assertEqual(self.npcs["npc-c"], NPC("npc-c"))
+            self.assertNotIn("npc-b", self.npcs)
+
+            replay = restarted.execute(
+                1, {"tick": 1, "lifecycle": "birth-retirement"},
+                lambda: self.fail("committed lifecycle replay must not run again"),
+            )
+            self.assertEqual(replay, result)
+
+    def test_npc_roster_lifecycle_rolls_back_membership_and_survivor_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            transaction = PopulationTickTransactionCoordinator(
+                Path(directory) / "population.json", self.participants,
+            )
+            survivor = self.npcs["npc-a"]
+
+            def mutate_then_fail():
+                survivor.personal_stress = 7.0
+                apply_npc_roster_transition(
+                    self.npcs,
+                    NPCRosterTransition(
+                        births=(NPCBirth(NPCStateSnapshot.capture(NPC("npc-c"))),),
+                        retirements=(NPCRetirement("npc-b"),),
+                        expected_active_ids=("npc-a", "npc-b"),
+                    ),
+                )
+                raise RuntimeError("lifecycle phase failed")
+
+            with self.assertRaisesRegex(RuntimeError, "lifecycle phase failed"):
+                transaction.execute(1, {"tick": 1, "lifecycle": "rollback"}, mutate_then_fail)
+            self.assertEqual(set(self.npcs), {"npc-a", "npc-b"})
+            self.assertIs(self.npcs["npc-a"], survivor)
+            self.assertEqual(survivor.personal_stress, 0.0)
+            self.assertNotIn("npc-c", self.npcs)
 
     def test_concrete_participants_restore_npc_social_event_routine_and_economy_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -298,7 +367,7 @@ class PopulationCheckpointParticipantTests(unittest.TestCase):
             replayed_start = restarted_loop.run_tick(
                 1, 500, self.npcs, outcome_samples={}, decision_contexts=context,
             )
-            self.assertEqual(replayed_start.action_dispatches[0].status, "started")
+            self.assertEqual(replayed_start["action_dispatches"][0]["status"], "started")
             self.assertEqual(len(self.action_ledger.active()), 1)
 
             def fail_after_economy(phase, tick):

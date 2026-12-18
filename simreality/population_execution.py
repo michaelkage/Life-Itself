@@ -227,9 +227,16 @@ class PopulationExecutionLoop:
                 raise ValueError("population keys must match NPC entity IDs")
         return tuple(sorted(npcs))
 
-    def run_tick(self, tick: int, minute_of_day: int, npcs: Mapping[str, NPC], **kwargs) -> PopulationTickResult:
+    def run_tick(self, tick: int, minute_of_day: int, npcs: Mapping[str, NPC], **kwargs) -> PopulationTickResult | Mapping[str, object]:
         """Execute a population tick inside the configured durable transaction."""
         normalized_kwargs = dict(kwargs)
+        roster_transition = normalized_kwargs.pop("roster_transition", None)
+        if roster_transition is not None:
+            from .npc_lifecycle import NPCRosterTransition, apply_npc_roster_transition
+            if not isinstance(roster_transition, NPCRosterTransition):
+                raise TypeError("roster_transition must be an NPCRosterTransition or None")
+            if self.transaction_coordinator is None:
+                raise ValueError("NPC roster transitions require a durable whole-tick transaction")
         population_schedule = normalized_kwargs.pop("population_schedule", None)
         lod_policy = normalized_kwargs.pop("lod_policy", None)
         if (population_schedule is None) != (lod_policy is None):
@@ -244,7 +251,8 @@ class PopulationExecutionLoop:
             if not isinstance(npcs, Mapping):
                 raise TypeError("npcs must be a mapping when a population schedule is supplied")
             scheduled_owner_ids = set(population_schedule.selected_owner_ids) | set(population_schedule.deferred_owner_ids)
-            if scheduled_owner_ids != set(npcs):
+            expected_roster = set(roster_transition.expected_active_ids) if roster_transition is not None else set(npcs)
+            if scheduled_owner_ids != expected_roster:
                 raise ValueError("population schedule must partition the exact NPC roster")
             normalized_kwargs["subsystem_owner_ids"] = {
                 item.subsystem_id: item.owner_ids
@@ -266,14 +274,28 @@ class PopulationExecutionLoop:
         request = {
             "tick": tick,
             "minute_of_day": minute_of_day,
-            "npc_ids": tuple(sorted(npcs)) if isinstance(npcs, Mapping) else npcs,
+            "npc_ids": roster_transition.expected_active_ids if roster_transition is not None else (tuple(sorted(npcs)) if isinstance(npcs, Mapping) else npcs),
             "kwargs": normalized_kwargs,
+            "roster_transition": roster_transition,
         }
+        # Preserve the rich typed result for ordinary same-process retries.
+        # Lifecycle transitions always go through the durable journal so a
+        # post-transition roster can never trigger a second membership mutation.
+        if roster_transition is None and tick in self._results:
+            return self._run_tick_untransactional(tick, minute_of_day, npcs, **normalized_kwargs)
+
+        def execute_tick():
+            if roster_transition is not None:
+                actual_roster = self._validate_roster(npcs)
+                if actual_roster != roster_transition.expected_active_ids:
+                    raise ValueError("NPC roster does not match the transition expected_active_ids")
+            result = self._run_tick_untransactional(tick, minute_of_day, npcs, **normalized_kwargs)
+            if roster_transition is not None:
+                apply_npc_roster_transition(npcs, roster_transition)
+            return result
+
         try:
-            return self.transaction_coordinator.execute(
-                tick, request,
-                lambda: self._run_tick_untransactional(tick, minute_of_day, npcs, **normalized_kwargs),
-            )
+            return self.transaction_coordinator.execute(tick, request, execute_tick)
         except BaseException:
             self.coordinator.discard_tick_cache(tick)
             if self.action_dispatch_adapter is not None:

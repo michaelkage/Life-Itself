@@ -291,7 +291,13 @@ class PopulationTickTransactionCoordinator:
             return self._recover_locked()
 
     def execute(self, tick: int, request, operation: Callable[[], object]):
-        """Execute once atomically; replay restores committed state before rebuilding output."""
+        """Execute once atomically and return the durable result envelope on replay.
+
+        A committed replay must never invoke ``operation``: it may contain
+        non-idempotent simulation mutations, external effects, or depend on
+        pre-tick inputs that no longer describe the recovered world. The
+        canonical JSON result is the authoritative replay value.
+        """
         if isinstance(tick, bool) or not isinstance(tick, int) or tick < 0:
             raise ValueError("tick must be a non-negative integer")
         if not callable(operation):
@@ -312,7 +318,7 @@ class PopulationTickTransactionCoordinator:
                     raise ValueError(f"population transaction {tick} replayed with different inputs")
                 if existing["status"] == "committed":
                     self._restore(existing["after"])
-                    return operation()
+                    return json.loads(existing["result_payload"])
                 if existing["status"] == "prepared":
                     raise RuntimeError(f"population transaction {tick} is awaiting crash recovery")
                 if tick != max(self._records):

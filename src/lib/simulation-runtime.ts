@@ -21,27 +21,65 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && typeof value === 'number' && value >= 0;
+}
+
+function isDistrictSummary(value: unknown): boolean {
+  if (!isRecord(value) || !isNonEmptyString(value.id) || !isNonEmptyString(value.name)) return false;
+  if (!isNonNegativeSafeInteger(value.population)) return false;
+  if (typeof value.condition !== 'number' || !Number.isFinite(value.condition) ||
+      value.condition < 0 || value.condition > 1) return false;
+  return ['stable', 'growing', 'declining', 'under_pressure'].includes(String(value.activity));
+}
+
+function isWorldEventSummary(value: unknown): boolean {
+  return isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isNonNegativeSafeInteger(value.tick) &&
+    isNonEmptyString(value.category) &&
+    isNonEmptyString(value.title) &&
+    typeof value.description === 'string' &&
+    Array.isArray(value.involvedEntityIds) &&
+    value.involvedEntityIds.every(isNonEmptyString);
+}
+
 function isWorldSnapshot(value: unknown): value is WorldSnapshot {
   if (!isRecord(value) || value.schemaVersion !== 1) return false;
-  if (typeof value.campaignId !== 'string' || !value.campaignId) return false;
-  if (!Number.isSafeInteger(value.revision) || (value.revision as number) < 0) return false;
+  if (!isNonEmptyString(value.campaignId)) return false;
+  if (!isNonNegativeSafeInteger(value.revision)) return false;
   if (typeof value.capturedAt !== 'string' || !Number.isFinite(Date.parse(value.capturedAt))) return false;
-  if (!isRecord(value.clock) || !Number.isSafeInteger(value.clock.tick) ||
-      !Number.isSafeInteger(value.clock.day) || !Number.isSafeInteger(value.clock.minuteOfDay) ||
-      !Number.isSafeInteger(value.clock.ticksPerDay)) return false;
+  if (!isRecord(value.clock) ||
+      !isNonNegativeSafeInteger(value.clock.tick) ||
+      !isNonNegativeSafeInteger(value.clock.day) ||
+      !isNonNegativeSafeInteger(value.clock.minuteOfDay) ||
+      value.clock.minuteOfDay >= 1440 ||
+      !isNonNegativeSafeInteger(value.clock.ticksPerDay) ||
+      value.clock.ticksPerDay === 0) return false;
   if (!['stopped', 'paused', 'running', 'faulted'].includes(String(value.runState))) return false;
   const population = value.population;
   if (!isRecord(population) || !['total', 'active', 'archived'].every(
-    (key) => Number.isSafeInteger(population[key]) && (population[key] as number) >= 0,
+    (key) => isNonNegativeSafeInteger(population[key]),
   )) return false;
-  if (!Array.isArray(value.districts) || !Array.isArray(value.recentEvents)) return false;
+  if (!Array.isArray(value.districts) || !value.districts.every(isDistrictSummary)) return false;
+  if (!Array.isArray(value.recentEvents) || !value.recentEvents.every(isWorldEventSummary)) return false;
+  const districtIds = value.districts.map((district) => (district as Record<string, unknown>).id);
+  const eventIds = value.recentEvents.map((event) => (event as Record<string, unknown>).id);
+  if (new Set(districtIds).size !== districtIds.length || new Set(eventIds).size !== eventIds.length) return false;
+  const clockTick = (value.clock as Record<string, unknown>).tick;
+  if (typeof clockTick !== 'number') return false;
+  const eventTicks = value.recentEvents.map((event) => (event as Record<string, unknown>).tick as number);
+  if (eventTicks.some((tick) => tick > clockTick)) return false;
   return true;
 }
 
 function isCommandAccepted(value: unknown): value is CommandAccepted {
-  return isRecord(value) && typeof value.commandId === 'string' &&
-    value.accepted === true && Number.isSafeInteger(value.acceptedAtRevision) &&
-    (value.acceptedAtRevision as number) >= 0;
+  return isRecord(value) && isNonEmptyString(value.commandId) &&
+    value.accepted === true && isNonNegativeSafeInteger(value.acceptedAtRevision);
 }
 
 export class HttpSimulationRuntimePort implements SimulationRuntimePort {
