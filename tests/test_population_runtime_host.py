@@ -1,5 +1,4 @@
 """Concrete population-loop runtime command binding tests."""
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,7 +54,6 @@ class PopulationLoopCommandExecutorTests(unittest.TestCase):
 
         def snapshot_factory(**values):
             previous = values["previous_snapshot"]
-            old_clock = previous["clock"]
             return {
                 "schemaVersion": 1,
                 "campaignId": values["campaign_id"],
