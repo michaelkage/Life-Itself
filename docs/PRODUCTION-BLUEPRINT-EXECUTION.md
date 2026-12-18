@@ -26,7 +26,7 @@ This document tracks implementation against the 20-milestone production blueprin
 | 11 | Housing, Property and Dynamic Urban Development | Not complete | Housing, ownership, property markets, zoning and urban development are not a complete integrated subsystem. |
 | 12 | Integrated Justice, Law Enforcement and Governance | Partial | Incident-scoped investigations, evidence provenance, testimony and institutional systems exist. End-to-end policing, courts, corrections, elections and government budget execution remain outstanding. |
 | 13 | Emergent World Events and Long-Term Consequence Systems | Partial | Authoritative events and institutional/social consequences exist. Autonomous systemic event generation and propagation remain outstanding. |
-| 14 | Production Simulation Backend and Service Architecture | Partial | Durable SQLite queue, campaign authorization, idempotency, fenced worker leases, authenticated WSGI transport, exact-origin credentialed CORS and revision-based SSE exist. A population command binding now executes the existing PopulationExecutionLoop under its durable whole-tick transaction, with injected authoritative world-driver inputs and snapshot projection. Identity-provider integration, complete world-driver composition, atomic multi-tick batches, shared multi-node database, deployment entry point and production observability remain outstanding. |
+| 14 | Production Simulation Backend and Service Architecture | Partial | Durable SQLite queue, campaign authorization, idempotency, fenced worker leases, authenticated WSGI transport, exact-origin credentialed CORS and revision-based SSE exist. A population command binding now executes the existing PopulationExecutionLoop under its durable whole-tick transaction, recovers checkpoint state on startup, and enforces a fixed roster checkpoint epoch. A separate autonomous clock driver schedules paced one-tick commands only while running and only when the campaign queue is idle. Authoritative world-driver inputs and snapshot projection remain injected. Identity-provider integration, dynamic roster epoch transitions, atomic multi-tick batches, shared multi-node database, deployment entry point and production observability remain outstanding. |
 | 15 | Complete Persistent Campaign Storage and Cloud Synchronization | Partial | Extensive versioned local snapshots, ledgers and replay exist. Unified account-scoped cloud persistence, synchronization and complete campaign restore service remain outstanding. |
 | 16 | Unreal Engine Runtime Integration and Game Framework | Not complete | The portable C++ core exists. Unreal module, subsystem, worker and engine-object adapters are not present. |
 | 17 | Complete Player Gameplay and Campaign Experience | Not complete | The browser companion interface is not the Unreal playable experience. Character creation, player-life interaction and full gameplay remain outstanding. |
@@ -82,3 +82,11 @@ The next substantial work should not be simulated with frontend fixtures. It req
 - `tests/test_population_runtime_host.py` covers the real loop binding, clock/revision projection, read-only inspection and the atomic batch boundary.
 
 This is a concrete orchestration adapter, not a fully autonomous world host: world activity, routine samples, travel budgets and other exogenous simulation facts remain owned by the authoritative world-driver callback. The snapshot factory remains responsible for complete, privacy-filtered dashboard projections.
+
+
+## Autonomous clock and queue backpressure
+
+- `SimulationClockDriver` converts committed `runState` and `clock.speedMultiplier` into paced one-tick commands.
+- `SQLiteCommandQueue.enqueue_if_idle` makes the pending-command check and autonomous enqueue atomic, preventing queue buildup and ensuring player commands are ordered ahead of future autonomous ticks.
+- The clock driver does not mutate simulation state; the command worker still executes each tick through the durable population transaction.
+- Deploy the clock driver and command worker as separate long-running processes against the same persistent queue and campaign checkpoint journal.
