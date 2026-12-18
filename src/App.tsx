@@ -208,16 +208,30 @@ export function App() {
     setCommandBusy(true);
     setCommandError(null);
     setCommandMessage(null);
-    const fullCommand = { ...command, commandId: crypto.randomUUID() } as SimulationCommand;
+    const commands: SimulationCommand[] = command.type === 'advance' && command.ticks > 1
+      ? Array.from({ length: command.ticks }, () => ({
+          ...command, ticks: 1, commandId: crypto.randomUUID(),
+        } as SimulationCommand))
+      : [{ ...command, commandId: crypto.randomUUID() } as SimulationCommand];
+    let accepted = 0;
     try {
-      const result = await runtime.submitCommand(fullCommand);
-      if (!result.ok) {
-        setCommandError(result.error.message);
-        return;
+      for (const item of commands) {
+        const result = await runtime.submitCommand(item);
+        if (!result.ok) {
+          setCommandError(accepted > 0
+            ? `Accepted ${accepted} of ${commands.length} tick commands before the API rejected the next command: ${result.error.message}`
+            : result.error.message);
+          return;
+        }
+        accepted += 1;
       }
-      setCommandMessage(`Command accepted at revision ${result.value.acceptedAtRevision}. Execution is reflected in a later world update.`);
+      setCommandMessage(commands.length > 1
+        ? `Accepted ${accepted} one-tick commands. The world advances as each durable tick commits.`
+        : `Command accepted at revision ${commands[0].commandId}. Execution is reflected in a later world update.`);
     } catch {
-      setCommandError('The simulation API could not accept the command. Check the connection and retry.');
+      setCommandError(accepted > 0
+        ? `Accepted ${accepted} tick commands before the connection failed. Check the world revision before retrying.`
+        : 'The simulation API could not accept the command. Check the connection and retry.');
     } finally {
       setCommandBusy(false);
     }
