@@ -39,9 +39,9 @@ class NPCRetirement:
 class NPCRosterTransition:
     """A deterministic set of births and retirements at one tick boundary."""
 
+    expected_active_ids: tuple[str, ...]
     births: tuple[NPCBirth, ...] = ()
     retirements: tuple[NPCRetirement, ...] = ()
-    expected_active_ids: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if not isinstance(self.births, tuple) or any(not isinstance(item, NPCBirth) for item in self.births):
