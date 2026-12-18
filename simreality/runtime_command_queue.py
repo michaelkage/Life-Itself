@@ -265,6 +265,32 @@ class SQLiteCommandQueue:
                     json.loads(row["payload_json"]), token, attempt, row["accepted_at_revision"])
             except BaseException: db.rollback(); raise
 
+    def renew_lease(self, lease, *, lease_seconds=30.0):
+        """Extend a live worker lease without changing its fencing token."""
+        if not isinstance(lease, LeasedCommand):
+            raise TypeError("lease must be a LeasedCommand")
+        if (isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
+                or not math.isfinite(lease_seconds) or lease_seconds <= 0):
+            raise ValueError("lease_seconds must be finite and positive")
+        now = time.time()
+        expires_at = now + float(lease_seconds)
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = db.execute("""UPDATE runtime_commands
+                    SET lease_expires_at=?,updated_at=?
+                    WHERE campaign_id=? AND account_id=? AND command_id=?
+                      AND status='leased' AND lease_token=? AND lease_expires_at>?""",
+                    (expires_at, now, lease.campaign_id, lease.account_id,
+                     lease.command_id, lease.lease_token, now))
+                if cursor.rowcount != 1:
+                    raise LeaseLost("command lease expired or is no longer owned by this worker")
+                db.commit()
+                return expires_at
+            except BaseException:
+                db.rollback()
+                raise
+
     def complete(self, lease, *, new_revision, snapshot, result=None):
         if not isinstance(lease, LeasedCommand): raise TypeError("lease must be a LeasedCommand")
         if isinstance(new_revision, bool) or not isinstance(new_revision, int) or new_revision < 0: raise ValueError("new_revision must be a non-negative integer")
