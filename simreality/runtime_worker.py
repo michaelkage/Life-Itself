@@ -7,6 +7,7 @@ commit; it deliberately does not fabricate simulation behavior.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import threading
 import time
 from typing import Callable, Mapping, Protocol
@@ -225,15 +226,46 @@ class PopulationLoopCommandExecutor:
         if not isinstance(value, Mapping):
             raise CommandExecutionError("INVALID_SNAPSHOT", "Snapshot factory must return a mapping.")
         snapshot = dict(value)
+        if snapshot.get("schemaVersion") != 1:
+            raise CommandExecutionError("INVALID_SNAPSHOT", "Snapshot factory must publish schema version 1.")
         if snapshot.get("campaignId") != campaign_id:
             raise CommandExecutionError("CAMPAIGN_MISMATCH", "Snapshot factory returned another campaign.")
         if snapshot.get("revision") != revision + 1:
             raise CommandExecutionError("REVISION_MISMATCH", "Snapshot factory must publish the next revision.")
+        captured_at = snapshot.get("capturedAt")
+        if not isinstance(captured_at, str) or not captured_at.strip():
+            raise CommandExecutionError("INVALID_SNAPSHOT", "Snapshot factory must publish capturedAt.")
+        try:
+            parsed_capture = datetime.fromisoformat(captured_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise CommandExecutionError("INVALID_SNAPSHOT", "Snapshot capturedAt must be an ISO-8601 timestamp.") from exc
+        if parsed_capture.tzinfo is None:
+            raise CommandExecutionError("INVALID_SNAPSHOT", "Snapshot capturedAt must include a timezone.")
         clock = snapshot.get("clock")
-        if not isinstance(clock, Mapping) or clock.get("tick") != tick:
-            raise CommandExecutionError("CLOCK_MISMATCH", "Snapshot factory did not publish the authoritative tick.")
+        if not isinstance(clock, Mapping):
+            raise CommandExecutionError("CLOCK_MISMATCH", "Snapshot factory did not publish a clock.")
+        expected_clock = {
+            "tick": tick,
+            "day": tick // ticks_per_day,
+            "minuteOfDay": minute,
+            "ticksPerDay": ticks_per_day,
+        }
+        if any(clock.get(key) != value for key, value in expected_clock.items()):
+            raise CommandExecutionError("CLOCK_MISMATCH", "Snapshot factory did not publish the authoritative clock.")
+        published_speed = clock.get("speedMultiplier", 1.0)
+        if (isinstance(published_speed, bool) or not isinstance(published_speed, (int, float))
+                or float(published_speed) != speed_multiplier):
+            raise CommandExecutionError("SPEED_MISMATCH", "Snapshot factory did not publish the authoritative speed multiplier.")
         if snapshot.get("runState") != run_state:
             raise CommandExecutionError("RUN_STATE_MISMATCH", "Snapshot factory did not publish the requested run state.")
+        population = snapshot.get("population")
+        if not isinstance(population, Mapping) or any(
+            isinstance(population.get(key), bool) or not isinstance(population.get(key), int)
+            or population.get(key) < 0 for key in ("total", "active", "archived")
+        ):
+            raise CommandExecutionError("INVALID_SNAPSHOT", "Snapshot population counters must be non-negative integers.")
+        if not isinstance(snapshot.get("districts"), list) or not isinstance(snapshot.get("recentEvents"), list):
+            raise CommandExecutionError("INVALID_SNAPSHOT", "Snapshot districts and recentEvents must be arrays.")
         return snapshot
 
     def __call__(
