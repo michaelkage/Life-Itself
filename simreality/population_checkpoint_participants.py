@@ -65,7 +65,7 @@ def _npc_memory_from(payload):
 
 
 def build_population_transaction_participants(
-    npcs: Mapping[str, NPC],
+    npcs: MutableMapping[str, NPC],
     tick_coordinator,
     routine_book,
     routine_ledger,
@@ -84,8 +84,10 @@ def build_population_transaction_participants(
 ) -> tuple[TransactionParticipant, ...]:
     """Build complete participants for the supplied live population loop.
 
-    The returned callbacks capture the supplied roster by reference. Keep that
-    mapping and its NPC instances alive for the coordinator's lifetime.
+    The returned callbacks capture the supplied mutable roster by reference.
+    Keep that mapping alive for the coordinator's lifetime; NPC instances that
+    survive a restore retain identity, while births and retirements reconcile
+    membership from the durable checkpoint.
     """
     from .simulation_tick import SimulationTickCoordinator
     from .routines import RoutineBook
