@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import json
 import math
 from typing import Any
+from collections.abc import MutableMapping
 
 from .model import ActionTag, AgeBand, Description, NPC, NPCMemory, TraumaLevel
 
@@ -182,6 +183,53 @@ class NPCCollectionSnapshot:
 
     def restore(self) -> dict[str, NPC]:
         return {snapshot.entity_id: snapshot.restore() for snapshot in self.npcs}
+
+    def restore_into(self, roster: MutableMapping[str, NPC]) -> None:
+        """Restore membership and state into a live mutable roster.
+
+        Surviving NPC instances are updated in place so adapters holding their
+        references remain valid. Retired IDs are removed and missing IDs are
+        rehydrated from their durable snapshots. The snapshot is fully decoded
+        and validated before the live mapping is changed.
+        """
+        if not isinstance(roster, MutableMapping):
+            raise TypeError("roster must be a mutable mapping of NPC IDs to NPC instances")
+        if any(
+            not isinstance(entity_id, str) or not isinstance(npc, NPC)
+            or npc.entity_id != entity_id
+            for entity_id, npc in roster.items()
+        ):
+            raise ValueError("live roster must map each NPC entity ID to its matching NPC instance")
+
+        restored = self.restore()
+        # Construct all replacement state before mutating the live roster.
+        replacements = {
+            entity_id: NPC(
+                entity_id=saved.entity_id,
+                age_band=saved.age_band,
+                moral_shackle=saved.moral_shackle,
+                desperation_index=saved.desperation_index,
+                trauma_level=saved.trauma_level,
+                personal_stress=saved.personal_stress,
+                memories=list(saved.memories),
+            )
+            for entity_id, saved in restored.items()
+            if entity_id not in roster
+        }
+        for entity_id in tuple(roster):
+            if entity_id not in restored:
+                del roster[entity_id]
+        for entity_id, saved in restored.items():
+            live = roster.get(entity_id)
+            if live is None:
+                roster[entity_id] = replacements[entity_id]
+                continue
+            live.age_band = saved.age_band
+            live.moral_shackle = saved.moral_shackle
+            live.desperation_index = saved.desperation_index
+            live.trauma_level = saved.trauma_level
+            live.personal_stress = saved.personal_stress
+            live.memories[:] = saved.memories
 
     def to_json(self) -> str:
         return json.dumps({
