@@ -52,6 +52,36 @@ class NPCStateSnapshotTests(unittest.TestCase):
         self.assertEqual(restored["witness-1"], first)
         self.assertEqual(NPCCollectionSnapshot.from_json(payload).to_json(), payload)
 
+    def test_restore_into_reconciles_births_and_retirements_preserving_survivor_identity(self):
+        survivor = self.make_npc()
+        retired = NPC("retired")
+        roster = {"witness-1": survivor, "retired": retired}
+        before = NPCCollectionSnapshot.capture(tuple(roster.values()))
+
+        newborn = NPC("newborn", age_band=AgeBand.YOUNG_ADULT)
+        roster.pop("retired")
+        roster["newborn"] = newborn
+        survivor.personal_stress = 9.0
+
+        before.restore_into(roster)
+        self.assertEqual(set(roster), {"retired", "witness-1"})
+        self.assertIs(roster["witness-1"], survivor)
+        self.assertEqual(survivor.personal_stress, 0.7)
+        self.assertEqual(survivor.memories, list(before.npcs[1].memories))
+        self.assertIsNot(roster["retired"], retired)
+        self.assertEqual(roster["retired"], retired)
+        self.assertNotIn("newborn", roster)
+
+        after = NPCCollectionSnapshot.capture(tuple(roster.values()))
+        self.assertEqual(after.to_json(), before.to_json())
+
+    def test_restore_into_requires_mutable_valid_roster(self):
+        snapshot = NPCCollectionSnapshot.capture([NPC("one")])
+        with self.assertRaises(TypeError):
+            snapshot.restore_into((NPC("one"),))
+        with self.assertRaises(ValueError):
+            snapshot.restore_into({"wrong-key": NPC("one")})
+
     def test_duplicate_npc_ids_rejected(self):
         with self.assertRaises(ValueError):
             NPCCollectionSnapshot.capture([NPC("same"), NPC("same")])
