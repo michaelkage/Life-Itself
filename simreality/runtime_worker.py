@@ -187,6 +187,7 @@ class PopulationLoopCommandExecutor:
         # reference. Rebinding that mapping would silently exclude live state from
         # rollback and recovery, so roster membership must be updated in place.
         self._roster = initial_roster
+        self._npc_refs = dict(initial_roster)
         # Recover committed participant checkpoints and abort any interrupted PREPARED
         # tick before this executor is allowed to accept work.
         population_loop.transaction_coordinator.recover()
@@ -305,7 +306,14 @@ class PopulationLoopCommandExecutor:
         if roster is not self._roster:
             raise CommandExecutionError(
                 "ROSTER_REBOUND",
-                "The population roster mapping is checkpoint-bound and must be mutated in place, not replaced.",
+                "The population roster mapping is checkpoint-bound and cannot be replaced.",
+            )
+        if set(roster) != set(self._npc_refs) or any(
+            roster[npc_id] is not npc for npc_id, npc in self._npc_refs.items()
+        ):
+            raise CommandExecutionError(
+                "ROSTER_MEMBERSHIP_CHANGED",
+                "NPC membership and object identity are fixed for this checkpoint epoch; reconfigure participants before changing the roster.",
             )
         kind = command.get("type")
         result: dict[str, object] = {"commandId": command.get("commandId"), "type": kind}
