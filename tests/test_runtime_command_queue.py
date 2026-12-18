@@ -67,6 +67,22 @@ class RuntimeCommandQueueTests(unittest.TestCase):
         lease=self.queue.claim_next("worker",now=time.time()-10,lease_seconds=1)
         with self.assertRaises(LeaseLost): self.queue.complete(lease,new_revision=1,snapshot={"tick":1})
         with self.assertRaises(LeaseLost): self.queue.fail(lease,{"code":"LATE"},retryable=True)
+
+    def test_live_lease_can_be_renewed_but_expired_lease_cannot(self):
+        self.queue.enqueue("owner", "campaign-a", self.command("renew-1"))
+        lease = self.queue.claim_next("renew-worker", lease_seconds=0.05)
+        time.sleep(0.02)
+        expires_at = self.queue.renew_lease(lease, lease_seconds=0.2)
+        self.assertGreater(expires_at, time.time() + 0.1)
+        time.sleep(0.06)
+        self.queue.complete(lease, new_revision=1, snapshot={"tick": 1})
+
+    def test_expired_lease_cannot_be_renewed(self):
+        self.queue.enqueue("owner", "campaign-a", self.command("expired-renew"))
+        lease = self.queue.claim_next("renew-worker", now=time.time() - 10, lease_seconds=1)
+        with self.assertRaises(LeaseLost):
+            self.queue.renew_lease(lease, lease_seconds=10)
+
     def test_retryable_failure_requeues(self):
         self.queue.enqueue("owner","campaign-a",self.command()); first=self.queue.claim_next("worker")
         self.queue.fail(first,{"code":"TEMPORARY"},retryable=True)
