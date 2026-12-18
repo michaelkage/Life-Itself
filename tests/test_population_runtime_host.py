@@ -132,7 +132,7 @@ class PopulationLoopCommandExecutorTests(unittest.TestCase):
 
     def test_roster_mapping_cannot_be_rebound_away_from_checkpoint_participants(self):
         self.roster = {"npc-b": NPC("npc-b")}
-        with self.assertRaisesRegex(CommandExecutionError, "must be mutated in place"):
+        with self.assertRaisesRegex(CommandExecutionError, "cannot be replaced"):
             self.execute({"commandId": "pause-roster", "type": "pause"})
         self.assertEqual(self.loop._results, {})
 
