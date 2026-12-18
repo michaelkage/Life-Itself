@@ -136,6 +136,13 @@ class PopulationLoopCommandExecutorTests(unittest.TestCase):
             self.execute({"commandId": "pause-roster", "type": "pause"})
         self.assertEqual(self.loop._results, {})
 
+
+    def test_roster_membership_is_fixed_for_the_checkpoint_epoch(self):
+        self.roster["npc-b"] = NPC("npc-b")
+        with self.assertRaisesRegex(CommandExecutionError, "membership and object identity are fixed"):
+            self.execute({"commandId": "pause-membership", "type": "pause"})
+        self.assertEqual(self.loop._results, {})
+
     def test_snapshot_factory_cannot_publish_a_divergent_clock(self):
         original = self.executor.snapshot_factory
 
