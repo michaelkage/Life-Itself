@@ -206,8 +206,9 @@ class PopulationLoopCommandExecutor:
         run_state: str,
         speed_multiplier: float,
         tick_result: object | None,
+        minute_of_day: int | None = None,
     ) -> Mapping[str, object]:
-        minute = int((tick % ticks_per_day) * 1440 / ticks_per_day)
+        minute = int((tick % ticks_per_day) * 1440 / ticks_per_day) if minute_of_day is None else minute_of_day
         value = self.snapshot_factory(
             campaign_id=campaign_id,
             revision=revision + 1,
@@ -245,8 +246,9 @@ class PopulationLoopCommandExecutor:
         if current_snapshot.get("campaignId") != campaign_id:
             raise CommandExecutionError("CAMPAIGN_MISMATCH", "Loaded snapshot belongs to another campaign.")
         tick, _day, _minute, ticks_per_day = self._clock(current_snapshot)
-        clock = current_snapshot["clock"]
-        assert isinstance(clock, Mapping)
+        clock = current_snapshot.get("clock")
+        if not isinstance(clock, Mapping):
+            raise CommandExecutionError("INVALID_CLOCK", "Campaign snapshot is missing its clock.")
         speed = clock.get("speedMultiplier", 1.0)
         if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 0.25 <= speed <= 64:
             raise CommandExecutionError("INVALID_SPEED", "Campaign speed multiplier is invalid.")
@@ -292,6 +294,9 @@ class PopulationLoopCommandExecutor:
             inputs = self.tick_input_provider(next_tick, int((next_tick % ticks_per_day) * 1440 / ticks_per_day), command)
             if not isinstance(inputs, PopulationTickInputs):
                 raise CommandExecutionError("INVALID_TICK_INPUTS", "Tick input provider returned an invalid input envelope.")
+            expected_minute = int((next_tick % ticks_per_day) * 1440 / ticks_per_day)
+            if inputs.minute_of_day != expected_minute:
+                raise CommandExecutionError("CLOCK_INPUT_MISMATCH", "World-driver minute does not match the authoritative campaign clock.")
             tick_result = self.population_loop.run_tick(
                 next_tick, inputs.minute_of_day, roster, **dict(inputs.kwargs),
             )
@@ -304,6 +309,7 @@ class PopulationLoopCommandExecutor:
         snapshot = self._snapshot(
             campaign_id, current_revision, current_snapshot, roster, tick,
             ticks_per_day, str(run_state), float(speed), tick_result,
+            minute_of_day=None if kind == "advance" else _minute,
         )
         if kind == "inspect_entity":
             result["entityId"] = command["entityId"]
