@@ -278,9 +278,12 @@ class PopulationExecutionLoop:
             "kwargs": normalized_kwargs,
             "roster_transition": roster_transition,
         }
-        # Always delegate replay decisions to the durable coordinator. A
-        # committed replay returns its stored result envelope and never invokes
-        # the mutating operation, even when this process still has a result cache.
+        # Preserve the rich typed result for ordinary same-process retries.
+        # Lifecycle transitions always go through the durable journal so a
+        # post-transition roster can never trigger a second membership mutation.
+        if roster_transition is None and tick in self._results:
+            return self._run_tick_untransactional(tick, minute_of_day, npcs, **normalized_kwargs)
+
         def execute_tick():
             if roster_transition is not None:
                 actual_roster = self._validate_roster(npcs)
