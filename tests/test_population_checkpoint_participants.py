@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 
 from simreality.model import NPC, NPCMemory, ActionTag, Description
+from simreality.npc_save_state import NPCStateSnapshot
+from simreality.npc_lifecycle import NPCBirth, NPCRetirement, NPCRosterTransition, apply_npc_roster_transition
 from simreality.population_checkpoint_participants import build_population_transaction_participants
 from simreality.population_transaction import PopulationTickTransactionCoordinator
 from simreality.population_budget import PopulationBudgetController
@@ -110,9 +112,14 @@ class PopulationCheckpointParticipantTests(unittest.TestCase):
 
             def apply_lifecycle():
                 survivor.personal_stress = 4.25
-                self.npcs.pop("npc-b")
-                self.npcs["npc-c"] = NPC("npc-c")
-                return {"born": "npc-c", "retired": "npc-b"}
+                lifecycle = apply_npc_roster_transition(
+                    self.npcs,
+                    NPCRosterTransition(
+                        births=(NPCBirth(NPCStateSnapshot.capture(NPC("npc-c"))),),
+                        retirements=(NPCRetirement("npc-b"),),
+                    ),
+                )
+                return {"born": lifecycle.born_ids[0], "retired": lifecycle.retired_ids[0]}
 
             result = transaction.execute(1, {"tick": 1, "lifecycle": "birth-retirement"}, apply_lifecycle)
             self.assertEqual(result, {"born": "npc-c", "retired": "npc-b"})
@@ -146,8 +153,13 @@ class PopulationCheckpointParticipantTests(unittest.TestCase):
 
             def mutate_then_fail():
                 survivor.personal_stress = 7.0
-                self.npcs.pop("npc-b")
-                self.npcs["npc-c"] = NPC("npc-c")
+                apply_npc_roster_transition(
+                    self.npcs,
+                    NPCRosterTransition(
+                        births=(NPCBirth(NPCStateSnapshot.capture(NPC("npc-c"))),),
+                        retirements=(NPCRetirement("npc-b"),),
+                    ),
+                )
                 raise RuntimeError("lifecycle phase failed")
 
             with self.assertRaisesRegex(RuntimeError, "lifecycle phase failed"):
