@@ -225,10 +225,11 @@ class PopulationLoopCommandExecutor:
         # reference. Rebinding that mapping would silently exclude live state from
         # rollback and recovery, so roster membership must be updated in place.
         self._roster = initial_roster
-        self._npc_refs = dict(initial_roster)
         # Recover committed participant checkpoints and abort any interrupted PREPARED
-        # tick before this executor is allowed to accept work.
+        # tick before this executor is allowed to accept work. Recovery may reconcile
+        # roster membership, so capture the object-identity epoch only afterwards.
         population_loop.transaction_coordinator.recover()
+        self._npc_refs = dict(initial_roster)
         self.population_loop = population_loop
         self.roster_provider = roster_provider
         self.tick_input_provider = tick_input_provider
