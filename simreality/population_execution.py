@@ -227,7 +227,7 @@ class PopulationExecutionLoop:
                 raise ValueError("population keys must match NPC entity IDs")
         return tuple(sorted(npcs))
 
-    def run_tick(self, tick: int, minute_of_day: int, npcs: Mapping[str, NPC], **kwargs) -> PopulationTickResult:
+    def run_tick(self, tick: int, minute_of_day: int, npcs: Mapping[str, NPC], **kwargs) -> PopulationTickResult | Mapping[str, object]:
         """Execute a population tick inside the configured durable transaction."""
         normalized_kwargs = dict(kwargs)
         population_schedule = normalized_kwargs.pop("population_schedule", None)
