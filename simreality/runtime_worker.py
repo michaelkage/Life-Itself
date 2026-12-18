@@ -173,6 +173,8 @@ class PopulationLoopCommandExecutor:
                 raise TypeError(f"{name} must be callable")
         if entity_inspector is not None and not callable(entity_inspector):
             raise TypeError("entity_inspector must be callable or None")
+        if population_loop.transaction_coordinator is None:
+            raise ValueError("production population command execution requires a durable whole-tick transaction coordinator")
         self.population_loop = population_loop
         self.roster_provider = roster_provider
         self.tick_input_provider = tick_input_provider
@@ -279,19 +281,22 @@ class PopulationLoopCommandExecutor:
             result["entity"] = dict(inspection)
             tick_result = None
         elif kind == "advance":
-            tick_result = None
-            advanced = 0
-            for _ in range(command["ticks"]):
-                next_tick = tick + 1
-                inputs = self.tick_input_provider(next_tick, int((next_tick % ticks_per_day) * 1440 / ticks_per_day), command)
-                if not isinstance(inputs, PopulationTickInputs):
-                    raise CommandExecutionError("INVALID_TICK_INPUTS", "Tick input provider returned an invalid input envelope.")
-                tick_result = self.population_loop.run_tick(
-                    next_tick, inputs.minute_of_day, roster, **dict(inputs.kwargs),
+            if command["ticks"] != 1:
+                raise CommandExecutionError(
+                    "ATOMIC_BATCH_UNAVAILABLE",
+                    "This population binding commits one durable population tick per command; submit one-tick commands until batch journaling is available.",
                 )
-                tick = next_tick
-                advanced += 1
-            result["advancedTicks"] = advanced
+            if run_state in {"stopped", "faulted"}:
+                raise CommandExecutionError("CAMPAIGN_NOT_ADVANCEABLE", "Stopped or faulted campaigns cannot advance.")
+            next_tick = tick + 1
+            inputs = self.tick_input_provider(next_tick, int((next_tick % ticks_per_day) * 1440 / ticks_per_day), command)
+            if not isinstance(inputs, PopulationTickInputs):
+                raise CommandExecutionError("INVALID_TICK_INPUTS", "Tick input provider returned an invalid input envelope.")
+            tick_result = self.population_loop.run_tick(
+                next_tick, inputs.minute_of_day, roster, **dict(inputs.kwargs),
+            )
+            tick = next_tick
+            result["advancedTicks"] = 1
             result["tick"] = tick
         else:
             raise CommandExecutionError("UNSUPPORTED_COMMAND", "Population runtime does not support this command.")
