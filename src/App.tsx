@@ -214,6 +214,7 @@ export function App() {
         } as SimulationCommand))
       : [{ ...command, commandId: crypto.randomUUID() } as SimulationCommand];
     let accepted = 0;
+    let acceptedRevision: number | null = null;
     try {
       for (const item of commands) {
         const result = await runtime.submitCommand(item);
@@ -224,10 +225,11 @@ export function App() {
           return;
         }
         accepted += 1;
+        acceptedRevision = result.value.acceptedAtRevision;
       }
       setCommandMessage(commands.length > 1
         ? `Accepted ${accepted} one-tick commands. The world advances as each durable tick commits.`
-        : `Command accepted at revision ${commands[0].commandId}. Execution is reflected in a later world update.`);
+        : `Command accepted at revision ${acceptedRevision}. Execution is reflected in a later world update.`);
     } catch {
       setCommandError(accepted > 0
         ? `Accepted ${accepted} tick commands before the connection failed. Check the world revision before retrying.`
