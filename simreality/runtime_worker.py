@@ -413,12 +413,14 @@ class SimulationClockDriver:
         self.poll_seconds = float(poll_seconds)
         self.command_id_factory = command_id_factory or (lambda: uuid.uuid4().hex)
         self._next_due = 0.0
+        self._last_speed: float | None = None
 
     def poll_once(self) -> bool:
         """Schedule at most one due tick; return True only when one was enqueued."""
         _revision, snapshot = self.queue.get_snapshot(self.account_id, self.campaign_id)
         if snapshot.get("runState") != "running":
             self._next_due = time.monotonic() + self.poll_seconds
+            self._last_speed = None
             return False
         clock = snapshot.get("clock")
         if not isinstance(clock, Mapping):
@@ -428,6 +430,10 @@ class SimulationClockDriver:
                 or not 0.25 <= speed <= 64):
             raise CommandExecutionError("INVALID_SPEED", "Campaign speed multiplier is invalid.")
         now = time.monotonic()
+        normalized_speed = float(speed)
+        if self._last_speed is not None and normalized_speed != self._last_speed:
+            self._next_due = now + self.base_tick_seconds / normalized_speed
+        self._last_speed = normalized_speed
         if now < self._next_due:
             return False
         command_id = self.command_id_factory()
@@ -440,7 +446,7 @@ class SimulationClockDriver:
         )
         if acknowledgement is None:
             return False
-        self._next_due = now + self.base_tick_seconds / float(speed)
+        self._next_due = now + self.base_tick_seconds / normalized_speed
         return True
 
     def run(self, stop_event: threading.Event) -> None:
