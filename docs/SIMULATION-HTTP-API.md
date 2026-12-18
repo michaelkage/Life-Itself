@@ -92,3 +92,18 @@ The WSGI application does not issue sessions, implement account registration, or
 The executor must be deterministic for a given campaign state and command, and must not publish external side effects before the queue commit. Its returned snapshot must be the complete authoritative state required to resume the campaign, not merely a dashboard projection. If the domain engine stores state outside this snapshot, the host must provide a transaction/outbox integration before treating the service as production-authoritative. Unknown exceptions are terminal by default to avoid unsafe blind retries; explicitly classified retryable failures are retried up to the configured attempt limit.
 
 The HTTP transport and worker are tested independently. They are not yet wired to a concrete full-world engine executor, identity provider, deployment entry point, or production database topology. SQLite is a single-host durable queue suitable for development and a constrained single-node deployment; multi-node production requires a shared transactional database and an operational backup/restore plan.
+
+
+## Population execution binding
+
+`PopulationLoopCommandExecutor` connects the command worker to the existing `PopulationExecutionLoop`. It requires:
+
+- A live `PopulationExecutionLoop` configured with a `PopulationTickTransactionCoordinator` and its complete participant set.
+- A roster provider returning the authoritative NPC mapping.
+- A deterministic world-driver callback returning `PopulationTickInputs` for the requested tick, including the required routine `outcome_samples` and any configured travel, social, decision, LOD, action or economy inputs.
+- A snapshot factory that projects the resulting authoritative roster and tick result into the complete `WorldSnapshot` contract. It must return the supplied campaign ID, next revision, requested tick and run state.
+- An entity inspector for `inspect_entity` commands.
+
+The binding advances exactly one simulation tick per `advance` command. It deliberately rejects multi-tick commands: the current population transaction journal commits one tick at a time, so executing a multi-tick command could leave the world ahead of the queue snapshot after a process crash. A batch transaction/replay envelope must be implemented before this limit is relaxed. The browser's 24-tick convenience action must therefore be split into individually accepted one-tick commands by its command orchestration layer.
+
+Pause, resume, speed and entity inspection commands still produce a new campaign revision without advancing the simulation clock. A faulted or stopped campaign cannot advance; a faulted campaign cannot be resumed through this adapter.
