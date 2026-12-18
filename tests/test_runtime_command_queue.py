@@ -2,6 +2,7 @@
 import os, tempfile, time, unittest
 from simreality import (
     SQLiteCommandQueue, Forbidden, IdempotencyConflict, LeaseLost, NotFound, RevisionConflict,
+    SimulationClockDriver,
 )
 
 class RuntimeCommandQueueTests(unittest.TestCase):
@@ -76,6 +77,61 @@ class RuntimeCommandQueueTests(unittest.TestCase):
         self.queue.fail(lease,{"code":"INVALID_STATE"},retryable=False)
         self.assertIsNone(self.queue.claim_next("worker-2"))
         self.assertEqual(self.queue.get_command("owner","campaign-a","cmd-1").status,"failed")
+
+    def test_autonomous_tick_enqueue_is_atomic_and_only_when_campaign_is_idle(self):
+        first = self.queue.enqueue_if_idle("owner", "campaign-a", self.command("clock-1"))
+        self.assertEqual(first.command_id, "clock-1")
+        self.assertIsNone(self.queue.enqueue_if_idle("owner", "campaign-a", self.command("clock-2")))
+        lease = self.queue.claim_next("clock-worker")
+        self.queue.complete(lease, new_revision=1, snapshot={"tick": 1})
+        next_ack = self.queue.enqueue_if_idle("owner", "campaign-a", self.command("clock-3"))
+        self.assertEqual(next_ack.command_id, "clock-3")
+
+    def test_autonomous_tick_enqueue_rejects_multi_tick_payloads(self):
+        with self.assertRaisesRegex(ValueError, "exactly one tick"):
+            self.queue.enqueue_if_idle("owner", "campaign-a", self.command("clock-many", ticks=24))
+
+    def test_clock_driver_schedules_only_running_campaigns_and_never_builds_backlog(self):
+        snapshot = {
+            "schemaVersion": 1, "campaignId": "clock-campaign", "revision": 0,
+            "capturedAt": "2026-12-18T00:00:00Z",
+            "clock": {"tick": 0, "day": 0, "minuteOfDay": 0,
+                      "ticksPerDay": 1440, "speedMultiplier": 2.0},
+            "runState": "running",
+            "population": {"total": 0, "active": 0, "archived": 0},
+            "districts": [], "recentEvents": [],
+        }
+        self.queue.create_campaign("clock-campaign", "owner", snapshot)
+        driver = SimulationClockDriver(
+            self.queue, "owner", "clock-campaign",
+            base_tick_seconds=1.0, command_id_factory=lambda: "auto-tick-1",
+        )
+        self.assertTrue(driver.poll_once())
+        self.assertFalse(driver.poll_once())
+        self.assertEqual(
+            self.queue.get_command("owner", "clock-campaign", "auto-tick-1").status,
+            "queued",
+        )
+
+    def test_clock_driver_does_not_schedule_paused_campaigns(self):
+        snapshot = {
+            "schemaVersion": 1, "campaignId": "paused-campaign", "revision": 0,
+            "capturedAt": "2026-12-18T00:00:00Z",
+            "clock": {"tick": 0, "day": 0, "minuteOfDay": 0,
+                      "ticksPerDay": 1440, "speedMultiplier": 1.0},
+            "runState": "paused",
+            "population": {"total": 0, "active": 0, "archived": 0},
+            "districts": [], "recentEvents": [],
+        }
+        self.queue.create_campaign("paused-campaign", "owner", snapshot)
+        driver = SimulationClockDriver(
+            self.queue, "owner", "paused-campaign",
+            command_id_factory=lambda: "should-not-exist",
+        )
+        self.assertFalse(driver.poll_once())
+        with self.assertRaises(NotFound):
+            self.queue.get_command("owner", "paused-campaign", "should-not-exist")
+
     def test_command_union_rejects_unknown_fields_and_unsafe_values(self):
         invalid=[
             {"commandId":"x","type":"pause","extra":True},
