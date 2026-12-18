@@ -117,6 +117,7 @@ class PopulationCheckpointParticipantTests(unittest.TestCase):
                     NPCRosterTransition(
                         births=(NPCBirth(NPCStateSnapshot.capture(NPC("npc-c"))),),
                         retirements=(NPCRetirement("npc-b"),),
+                        expected_active_ids=("npc-a", "npc-b"),
                     ),
                 )
                 return {"born": lifecycle.born_ids[0], "retired": lifecycle.retired_ids[0]}
