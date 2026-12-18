@@ -3,6 +3,8 @@ import io
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 
 from simreality import (
@@ -156,6 +158,31 @@ class HttpRuntimeTests(unittest.TestCase):
         self.assertEqual(revision, 1)
         self.assertEqual(snapshot["clock"]["tick"], 1)
         self.assertEqual(self.queue.get_command("account-a", self.campaign_id, "advance-1").status, "completed")
+
+
+    def test_worker_renews_lease_during_long_simulation_execution(self):
+        self.queue.enqueue(
+            "account-a", self.campaign_id,
+            {"commandId": "long-tick", "type": "pause"},
+        )
+
+        def slow_execute(campaign_id, revision, snapshot, command):
+            time.sleep(0.2)
+            updated = dict(snapshot, revision=revision + 1)
+            return CommandExecution(updated, {"completed": True})
+
+        worker = SimulationCommandWorker(
+            self.queue, "slow-worker", slow_execute, lease_seconds=0.06,
+        )
+        thread = threading.Thread(target=worker.process_one)
+        thread.start()
+        time.sleep(0.12)
+        self.assertIsNone(self.queue.claim_next("competing-worker"))
+        thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+        record = self.queue.get_command("account-a", self.campaign_id, "long-tick")
+        self.assertEqual(record.status, "completed")
+        self.assertEqual(self.queue.get_snapshot("account-a", self.campaign_id)[0], 1)
 
     def test_worker_terminally_rejects_malformed_engine_snapshot(self):
         self.queue.enqueue("account-a", self.campaign_id, {"commandId":"bad-1","type":"pause"})
