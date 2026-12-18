@@ -125,3 +125,181 @@ class SimulationCommandWorker:
         while not stop_event.is_set():
             if not self.process_one():
                 stop_event.wait(idle_poll_seconds)
+
+
+@dataclass(frozen=True)
+class PopulationTickInputs:
+    """Validated inputs supplied by the authoritative world driver for one tick."""
+
+    minute_of_day: int
+    kwargs: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        if isinstance(self.minute_of_day, bool) or not isinstance(self.minute_of_day, int) or not 0 <= self.minute_of_day < 1440:
+            raise ValueError("minute_of_day must be an integer in [0, 1439]")
+        if not isinstance(self.kwargs, Mapping):
+            raise TypeError("tick kwargs must be a mapping")
+        if "outcome_samples" not in self.kwargs:
+            raise ValueError("tick inputs must include outcome_samples")
+
+
+class PopulationLoopCommandExecutor:
+    """Bind accepted runtime commands to the repository's real population tick loop.
+
+    World facts, routine outcomes, travel budgets and other exogenous inputs are
+    supplied by the authoritative driver. The executor owns command semantics,
+    clock advancement and snapshot revision assembly; PopulationExecutionLoop
+    owns the atomic simulation tick itself.
+    """
+
+    def __init__(
+        self,
+        population_loop,
+        roster_provider: Callable[[], Mapping[str, object]],
+        tick_input_provider: Callable[[int, int, Mapping[str, object]], PopulationTickInputs],
+        snapshot_factory: Callable[..., Mapping[str, object]],
+        *,
+        entity_inspector: Callable[[str, Mapping[str, object]], Mapping[str, object]] | None = None,
+    ) -> None:
+        from .population_execution import PopulationExecutionLoop
+        if not isinstance(population_loop, PopulationExecutionLoop):
+            raise TypeError("population_loop must be a PopulationExecutionLoop")
+        for name, callback in (
+            ("roster_provider", roster_provider),
+            ("tick_input_provider", tick_input_provider),
+            ("snapshot_factory", snapshot_factory),
+        ):
+            if not callable(callback):
+                raise TypeError(f"{name} must be callable")
+        if entity_inspector is not None and not callable(entity_inspector):
+            raise TypeError("entity_inspector must be callable or None")
+        self.population_loop = population_loop
+        self.roster_provider = roster_provider
+        self.tick_input_provider = tick_input_provider
+        self.snapshot_factory = snapshot_factory
+        self.entity_inspector = entity_inspector
+
+    @staticmethod
+    def _clock(snapshot: Mapping[str, object]) -> tuple[int, int, int]:
+        clock = snapshot.get("clock")
+        if not isinstance(clock, Mapping):
+            raise CommandExecutionError("INVALID_CLOCK", "Campaign snapshot is missing its clock.")
+        tick, day, minute = clock.get("tick"), clock.get("day"), clock.get("minuteOfDay")
+        ticks_per_day = clock.get("ticksPerDay")
+        values = (tick, day, minute, ticks_per_day)
+        if any(isinstance(value, bool) or not isinstance(value, int) for value in values):
+            raise CommandExecutionError("INVALID_CLOCK", "Campaign clock fields must be integers.")
+        if tick < 0 or day < 0 or not 0 <= minute < 1440 or ticks_per_day < 1:
+            raise CommandExecutionError("INVALID_CLOCK", "Campaign clock fields are outside their valid ranges.")
+        return tick, day, minute, ticks_per_day
+
+    def _snapshot(
+        self,
+        campaign_id: str,
+        revision: int,
+        previous: Mapping[str, object],
+        roster: Mapping[str, object],
+        tick: int,
+        ticks_per_day: int,
+        run_state: str,
+        speed_multiplier: float,
+        tick_result: object | None,
+    ) -> Mapping[str, object]:
+        minute = int((tick % ticks_per_day) * 1440 / ticks_per_day)
+        value = self.snapshot_factory(
+            campaign_id=campaign_id,
+            revision=revision + 1,
+            previous_snapshot=previous,
+            roster=roster,
+            tick=tick,
+            day=tick // ticks_per_day,
+            minute_of_day=minute,
+            ticks_per_day=ticks_per_day,
+            run_state=run_state,
+            speed_multiplier=speed_multiplier,
+            tick_result=tick_result,
+        )
+        if not isinstance(value, Mapping):
+            raise CommandExecutionError("INVALID_SNAPSHOT", "Snapshot factory must return a mapping.")
+        snapshot = dict(value)
+        if snapshot.get("campaignId") != campaign_id:
+            raise CommandExecutionError("CAMPAIGN_MISMATCH", "Snapshot factory returned another campaign.")
+        if snapshot.get("revision") != revision + 1:
+            raise CommandExecutionError("REVISION_MISMATCH", "Snapshot factory must publish the next revision.")
+        clock = snapshot.get("clock")
+        if not isinstance(clock, Mapping) or clock.get("tick") != tick:
+            raise CommandExecutionError("CLOCK_MISMATCH", "Snapshot factory did not publish the authoritative tick.")
+        if snapshot.get("runState") != run_state:
+            raise CommandExecutionError("RUN_STATE_MISMATCH", "Snapshot factory did not publish the requested run state.")
+        return snapshot
+
+    def __call__(
+        self,
+        campaign_id: str,
+        current_revision: int,
+        current_snapshot: Mapping[str, object],
+        command: Mapping[str, object],
+    ) -> CommandExecution:
+        if current_snapshot.get("campaignId") != campaign_id:
+            raise CommandExecutionError("CAMPAIGN_MISMATCH", "Loaded snapshot belongs to another campaign.")
+        tick, _day, _minute, ticks_per_day = self._clock(current_snapshot)
+        clock = current_snapshot["clock"]
+        assert isinstance(clock, Mapping)
+        speed = clock.get("speedMultiplier", 1.0)
+        if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 0.25 <= speed <= 64:
+            raise CommandExecutionError("INVALID_SPEED", "Campaign speed multiplier is invalid.")
+        run_state = current_snapshot.get("runState")
+        if run_state not in {"stopped", "paused", "running", "faulted"}:
+            raise CommandExecutionError("INVALID_RUN_STATE", "Campaign run state is invalid.")
+        roster = self.roster_provider()
+        if not isinstance(roster, Mapping):
+            raise CommandExecutionError("INVALID_ROSTER", "Roster provider must return an NPC mapping.")
+        kind = command.get("type")
+        result: dict[str, object] = {"commandId": command.get("commandId"), "type": kind}
+
+        if kind == "pause":
+            run_state = "paused"
+            tick_result = None
+        elif kind == "resume":
+            if run_state == "faulted":
+                raise CommandExecutionError("CAMPAIGN_FAULTED", "A faulted campaign must be recovered before it can resume.")
+            run_state = "running"
+            tick_result = None
+        elif kind == "set_speed":
+            speed = float(command["multiplier"])
+            tick_result = None
+            result["speedMultiplier"] = speed
+        elif kind == "inspect_entity":
+            if self.entity_inspector is None:
+                raise CommandExecutionError("INSPECTION_UNAVAILABLE", "No authoritative entity inspector is configured.")
+            entity_id = command["entityId"]
+            inspection = self.entity_inspector(entity_id, roster)
+            if not isinstance(inspection, Mapping):
+                raise CommandExecutionError("INVALID_INSPECTION", "Entity inspector must return a mapping.")
+            result["entity"] = dict(inspection)
+            tick_result = None
+        elif kind == "advance":
+            tick_result = None
+            advanced = 0
+            for _ in range(command["ticks"]):
+                next_tick = tick + 1
+                inputs = self.tick_input_provider(next_tick, int((next_tick % ticks_per_day) * 1440 / ticks_per_day), command)
+                if not isinstance(inputs, PopulationTickInputs):
+                    raise CommandExecutionError("INVALID_TICK_INPUTS", "Tick input provider returned an invalid input envelope.")
+                tick_result = self.population_loop.run_tick(
+                    next_tick, inputs.minute_of_day, roster, **dict(inputs.kwargs),
+                )
+                tick = next_tick
+                advanced += 1
+            result["advancedTicks"] = advanced
+            result["tick"] = tick
+        else:
+            raise CommandExecutionError("UNSUPPORTED_COMMAND", "Population runtime does not support this command.")
+
+        snapshot = self._snapshot(
+            campaign_id, current_revision, current_snapshot, roster, tick,
+            ticks_per_day, str(run_state), float(speed), tick_result,
+        )
+        if kind == "inspect_entity":
+            result["entityId"] = command["entityId"]
+        return CommandExecution(snapshot, result)
