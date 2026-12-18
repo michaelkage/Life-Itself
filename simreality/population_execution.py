@@ -280,10 +280,9 @@ class PopulationExecutionLoop:
             "kwargs": normalized_kwargs,
             "roster_transition": roster_transition,
         }
-        # Preserve the rich in-memory result for same-process retries while
-        # still validating the full request signature. After process restart,
-        # the transaction journal returns its canonical JSON result envelope;
-        # it must never rerun mutating tick phases merely to rebuild a result.
+        # Always delegate replay decisions to the durable coordinator. A
+        # committed replay returns its stored result envelope and never invokes
+        # the mutating operation, even when this process still has a result cache.
         def execute_tick():
             if roster_transition is not None:
                 actual_roster = self._validate_roster(npcs)
