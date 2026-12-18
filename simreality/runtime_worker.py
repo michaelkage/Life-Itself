@@ -79,6 +79,32 @@ class SimulationCommandWorker:
         return True
 
     def _execute_lease(self, lease: LeasedCommand) -> None:
+        heartbeat_stop = threading.Event()
+        heartbeat_lost = threading.Event()
+        heartbeat_interval = max(0.001, self.lease_seconds / 3.0)
+
+        def renew_while_running() -> None:
+            while not heartbeat_stop.wait(heartbeat_interval):
+                try:
+                    self.queue.renew_lease(lease, lease_seconds=self.lease_seconds)
+                except Exception:
+                    # A worker that cannot prove continued lease ownership must
+                    # not publish a command result. A later claimant is fenced
+                    # by the queue token and the domain transaction journal.
+                    heartbeat_lost.set()
+                    return
+
+        heartbeat = threading.Thread(
+            target=renew_while_running,
+            name=f"lease-heartbeat-{lease.command_id}",
+            daemon=True,
+        )
+        heartbeat.start()
+
+        def stop_heartbeat() -> None:
+            heartbeat_stop.set()
+            heartbeat.join()
+
         try:
             revision, snapshot = self.queue.get_snapshot(lease.account_id, lease.campaign_id)
             if revision < lease.accepted_at_revision:
@@ -91,6 +117,9 @@ class SimulationCommandWorker:
                 raise CommandExecutionError("CAMPAIGN_MISMATCH", "Engine snapshot belongs to another campaign.")
             if execution.snapshot.get("revision") != new_revision:
                 raise CommandExecutionError("REVISION_MISMATCH", "Engine snapshot revision must increment exactly once.")
+            stop_heartbeat()
+            if heartbeat_lost.is_set():
+                raise LeaseLost("command lease renewal failed while the engine was executing")
             self.queue.complete(
                 lease,
                 new_revision=new_revision,
@@ -98,16 +127,22 @@ class SimulationCommandWorker:
                 result=execution.result,
             )
         except LeaseLost:
-            # Another worker reclaimed an expired lease. A stale worker must never
-            # overwrite the newer worker's outcome.
+            # Another worker reclaimed an expired lease, or renewal could not
+            # prove ownership. A stale worker must never publish an outcome.
             return
         except CommandExecutionError as exc:
+            stop_heartbeat()
+            if heartbeat_lost.is_set():
+                return
             retryable = exc.retryable and lease.attempt < self.max_attempts
             try:
                 self.queue.fail(lease, {"code": exc.code, "message": str(exc)}, retryable=retryable)
             except LeaseLost:
                 return
         except Exception as exc:
+            stop_heartbeat()
+            if heartbeat_lost.is_set():
+                return
             # Unknown engine failures are terminal by default: blind retries can
             # repeat external side effects that the worker cannot prove reversible.
             try:
@@ -118,6 +153,8 @@ class SimulationCommandWorker:
                 )
             except LeaseLost:
                 return
+        finally:
+            stop_heartbeat()
 
     def run(self, stop_event: threading.Event, *, idle_poll_seconds: float = 0.25) -> None:
         if not isinstance(stop_event, threading.Event):
