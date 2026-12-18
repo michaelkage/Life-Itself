@@ -1096,3 +1096,14 @@ __all__ += [
     "LeaseLost", "LeasedCommand", "NotFound", "QueueError", "RevisionConflict",
     "SQLiteCommandQueue", "validate_command",
 ]
+
+
+# Deterministic NPC birth and retirement operations for whole-tick transactions.
+from .npc_lifecycle import (
+    NPCBirth, NPCRetirement, NPCRosterTransition,
+    NPCRosterTransitionResult, apply_npc_roster_transition,
+)
+__all__ += [
+    "NPCBirth", "NPCRetirement", "NPCRosterTransition",
+    "NPCRosterTransitionResult", "apply_npc_roster_transition",
+]
