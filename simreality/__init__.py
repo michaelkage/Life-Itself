@@ -1080,7 +1080,8 @@ __all__ += [
 # Authenticated campaign HTTP transport and durable command execution worker.
 from .http_api import RuntimeSession, SimulationHttpApplication
 from .runtime_worker import (
-    CommandExecution, CommandExecutionError, SimulationCommandWorker,
+    CommandExecution, CommandExecutionError, PopulationLoopCommandExecutor,
+    PopulationTickInputs, SimulationCommandWorker,
 )
 from .runtime_command_queue import (
     CommandAcknowledgement, CommandRecord, Forbidden, IdempotencyConflict,
@@ -1089,7 +1090,8 @@ from .runtime_command_queue import (
 )
 __all__ += [
     "RuntimeSession", "SimulationHttpApplication",
-    "CommandExecution", "CommandExecutionError", "SimulationCommandWorker",
+    "CommandExecution", "CommandExecutionError", "PopulationLoopCommandExecutor",
+    "PopulationTickInputs", "SimulationCommandWorker",
     "CommandAcknowledgement", "CommandRecord", "Forbidden", "IdempotencyConflict",
     "LeaseLost", "LeasedCommand", "NotFound", "QueueError", "RevisionConflict",
     "SQLiteCommandQueue", "validate_command",
