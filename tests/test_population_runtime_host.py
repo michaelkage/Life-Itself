@@ -130,6 +130,19 @@ class PopulationLoopCommandExecutorTests(unittest.TestCase):
         self.assertEqual(execution.result["entity"], {"id": "npc-a", "exists": True})
         self.assertEqual(execution.snapshot["clock"]["tick"], 0)
 
+
+    def test_snapshot_factory_cannot_publish_a_divergent_clock(self):
+        original = self.executor.snapshot_factory
+
+        def divergent_snapshot(**values):
+            snapshot = original(**values)
+            snapshot["clock"] = dict(snapshot["clock"], tick=99)
+            return snapshot
+
+        self.executor.snapshot_factory = divergent_snapshot
+        with self.assertRaisesRegex(CommandExecutionError, "authoritative clock"):
+            self.execute({"commandId": "pause-bad-clock", "type": "pause"})
+
     def test_advance_rejects_stopped_and_faulted_campaigns(self):
         for state in ("stopped", "faulted"):
             snapshot = dict(self.snapshot, runState=state)
