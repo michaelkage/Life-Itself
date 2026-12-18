@@ -215,8 +215,10 @@ class SQLiteCommandQueue:
                 if existing is not None:
                     if existing["payload_hash"] != digest:
                         raise IdempotencyConflict("command ID was already used with a different payload")
+                    # The command already exists; the clock driver must not treat
+                    # an idempotent replay as a newly scheduled tick.
                     db.commit()
-                    return CommandAcknowledgement(payload["commandId"], True, existing["accepted_at_revision"])
+                    return None
                 pending = db.execute("""SELECT 1 FROM runtime_commands
                     WHERE campaign_id=? AND status IN ('queued','leased') LIMIT 1""",
                     (campaign_id,)).fetchone()
