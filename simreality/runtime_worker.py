@@ -176,6 +176,9 @@ class PopulationLoopCommandExecutor:
             raise TypeError("entity_inspector must be callable or None")
         if population_loop.transaction_coordinator is None:
             raise ValueError("production population command execution requires a durable whole-tick transaction coordinator")
+        # Recover committed participant checkpoints and abort any interrupted PREPARED
+        # tick before this executor is allowed to accept work.
+        population_loop.transaction_coordinator.recover()
         self.population_loop = population_loop
         self.roster_provider = roster_provider
         self.tick_input_provider = tick_input_provider
