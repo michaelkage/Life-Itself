@@ -271,7 +271,7 @@ class PopulationExecutionLoop:
                 self._requests.pop(tick, None)
                 self._results.pop(tick, None)
                 raise
-        if roster_transition is not None and not roster_transition.expected_active_ids:
+        if roster_transition is not None and roster_transition.expected_active_ids is None:
             raise ValueError("roster transitions require explicit expected_active_ids for replay-safe execution")
         request = {
             "tick": tick,
