@@ -68,7 +68,7 @@ The browser adapter falls back to a stable HTTP status error when the envelope i
 
 ## Current implementation boundary
 
-The web application now has a validated HTTP adapter and can display connection state when configured. The repository still needs the API server, authentication/authorization policy, durable command queue, SSE publisher, and engine worker that implement this contract.
+The web application has a validated HTTP adapter. The branch now includes a WSGI transport, campaign-scoped durable command queue, SSE publisher, leased worker, population-loop command binding and autonomous clock driver. A production identity-provider/session lifecycle, complete world-driver composition, deployment entry point and shared multi-node persistence topology remain outstanding.
 
 
 ## Implemented Python transport boundary
