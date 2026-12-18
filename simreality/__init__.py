@@ -1081,7 +1081,7 @@ __all__ += [
 from .http_api import RuntimeSession, SimulationHttpApplication
 from .runtime_worker import (
     CommandExecution, CommandExecutionError, PopulationLoopCommandExecutor,
-    PopulationTickInputs, SimulationCommandWorker,
+    PopulationTickInputs, SimulationClockDriver, SimulationCommandWorker,
 )
 from .runtime_command_queue import (
     CommandAcknowledgement, CommandRecord, Forbidden, IdempotencyConflict,
@@ -1091,7 +1091,7 @@ from .runtime_command_queue import (
 __all__ += [
     "RuntimeSession", "SimulationHttpApplication",
     "CommandExecution", "CommandExecutionError", "PopulationLoopCommandExecutor",
-    "PopulationTickInputs", "SimulationCommandWorker",
+    "PopulationTickInputs", "SimulationClockDriver", "SimulationCommandWorker",
     "CommandAcknowledgement", "CommandRecord", "Forbidden", "IdempotencyConflict",
     "LeaseLost", "LeasedCommand", "NotFound", "QueueError", "RevisionConflict",
     "SQLiteCommandQueue", "validate_command",
