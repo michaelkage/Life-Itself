@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import threading
 import time
+import uuid
 from typing import Callable, Mapping, Protocol
 
 from .runtime_command_queue import (
@@ -371,3 +372,80 @@ class PopulationLoopCommandExecutor:
         if kind == "inspect_entity":
             result["entityId"] = command["entityId"]
         return CommandExecution(snapshot, result)
+
+
+class SimulationClockDriver:
+    """Enqueue paced autonomous one-tick commands while a campaign is running.
+
+    The driver never mutates simulation state. It observes the committed campaign
+    snapshot and atomically schedules a tick only when no player or worker command
+    is already queued or leased for that campaign.
+    """
+
+    def __init__(
+        self,
+        queue: SQLiteCommandQueue,
+        account_id: str,
+        campaign_id: str,
+        *,
+        base_tick_seconds: float = 1.0,
+        poll_seconds: float = 0.1,
+        command_id_factory: Callable[[], str] | None = None,
+    ) -> None:
+        if not isinstance(queue, SQLiteCommandQueue):
+            raise TypeError("queue must be a SQLiteCommandQueue")
+        if not isinstance(account_id, str) or not account_id.strip():
+            raise ValueError("account_id must be a non-empty string")
+        if not isinstance(campaign_id, str) or not campaign_id.strip():
+            raise ValueError("campaign_id must be a non-empty string")
+        if (isinstance(base_tick_seconds, bool) or not isinstance(base_tick_seconds, (int, float))
+                or not 0.01 <= base_tick_seconds <= 3600):
+            raise ValueError("base_tick_seconds must be in [0.01, 3600]")
+        if (isinstance(poll_seconds, bool) or not isinstance(poll_seconds, (int, float))
+                or not 0.01 <= poll_seconds <= 10):
+            raise ValueError("poll_seconds must be in [0.01, 10]")
+        if command_id_factory is not None and not callable(command_id_factory):
+            raise TypeError("command_id_factory must be callable or None")
+        self.queue = queue
+        self.account_id = account_id
+        self.campaign_id = campaign_id
+        self.base_tick_seconds = float(base_tick_seconds)
+        self.poll_seconds = float(poll_seconds)
+        self.command_id_factory = command_id_factory or (lambda: uuid.uuid4().hex)
+        self._next_due = 0.0
+
+    def poll_once(self) -> bool:
+        """Schedule at most one due tick; return True only when one was enqueued."""
+        _revision, snapshot = self.queue.get_snapshot(self.account_id, self.campaign_id)
+        if snapshot.get("runState") != "running":
+            self._next_due = time.monotonic() + self.poll_seconds
+            return False
+        clock = snapshot.get("clock")
+        if not isinstance(clock, Mapping):
+            raise CommandExecutionError("INVALID_CLOCK", "Campaign snapshot is missing its clock.")
+        speed = clock.get("speedMultiplier", 1.0)
+        if (isinstance(speed, bool) or not isinstance(speed, (int, float))
+                or not 0.25 <= speed <= 64):
+            raise CommandExecutionError("INVALID_SPEED", "Campaign speed multiplier is invalid.")
+        now = time.monotonic()
+        if now < self._next_due:
+            return False
+        command_id = self.command_id_factory()
+        if not isinstance(command_id, str) or not command_id.strip():
+            raise ValueError("command_id_factory must return non-empty text")
+        acknowledgement = self.queue.enqueue_if_idle(
+            self.account_id,
+            self.campaign_id,
+            {"commandId": command_id, "type": "advance", "ticks": 1},
+        )
+        if acknowledgement is None:
+            return False
+        self._next_due = now + self.base_tick_seconds / float(speed)
+        return True
+
+    def run(self, stop_event: threading.Event) -> None:
+        if not isinstance(stop_event, threading.Event):
+            raise TypeError("stop_event must be a threading.Event")
+        while not stop_event.is_set():
+            if not self.poll_once():
+                stop_event.wait(self.poll_seconds)
