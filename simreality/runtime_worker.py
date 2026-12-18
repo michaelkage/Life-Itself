@@ -342,22 +342,13 @@ class PopulationLoopCommandExecutor:
             raise CommandExecutionError("INVALID_RUN_STATE", "Campaign run state is invalid.")
         roster = self.roster_provider()
         kind = command.get("type")
-        transition = None
-        if kind == "advance":
-            from .npc_lifecycle import NPCRosterTransition
-            candidate = command.get("roster_transition")
-            if candidate is not None and not isinstance(candidate, NPCRosterTransition):
-                raise CommandExecutionError("INVALID_ROSTER_TRANSITION", "Advance command roster_transition must be an NPCRosterTransition.")
-            transition = candidate
         if roster is not self._roster:
             raise CommandExecutionError(
                 "ROSTER_REBOUND",
                 "The population roster mapping is checkpoint-bound and cannot be replaced.",
             )
         current_ids = tuple(sorted(roster))
-        expected_pre = transition.expected_active_ids if transition is not None else current_ids
-        expected_post = tuple(sorted((set(expected_pre) - {item.entity_id for item in transition.retirements}) | {item.state.entity_id for item in transition.births})) if transition is not None else current_ids
-        if (set(roster) not in (set(expected_pre), set(expected_post)) if transition is not None else set(roster) != set(self._npc_refs)) or any(
+        if set(roster) != set(self._npc_refs) or any(
             roster[npc_id] is not npc for npc_id, npc in self._npc_refs.items() if npc_id in roster
         ):
             raise CommandExecutionError(
@@ -403,11 +394,12 @@ class PopulationLoopCommandExecutor:
             if inputs.minute_of_day != expected_minute:
                 raise CommandExecutionError("CLOCK_INPUT_MISMATCH", "World-driver minute does not match the authoritative campaign clock.")
             tick_kwargs = dict(inputs.kwargs)
-            supplied_transition = tick_kwargs.pop("roster_transition", transition)
-            if transition is not None and supplied_transition != transition:
-                raise CommandExecutionError("ROSTER_TRANSITION_MISMATCH", "Tick inputs and command supplied different roster transitions.")
-            if transition is not None:
-                tick_kwargs["roster_transition"] = transition
+            supplied_transition = tick_kwargs.pop("roster_transition", None)
+            if supplied_transition is not None:
+                from .npc_lifecycle import NPCRosterTransition
+                if not isinstance(supplied_transition, NPCRosterTransition):
+                    raise CommandExecutionError("INVALID_ROSTER_TRANSITION", "Tick input roster_transition must be an NPCRosterTransition.")
+                tick_kwargs["roster_transition"] = supplied_transition
             tick_result = self.population_loop.run_tick(
                 next_tick, inputs.minute_of_day, roster, **tick_kwargs,
             )
