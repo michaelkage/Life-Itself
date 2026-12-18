@@ -81,6 +81,7 @@ class RuntimeCommandQueueTests(unittest.TestCase):
     def test_autonomous_tick_enqueue_is_atomic_and_only_when_campaign_is_idle(self):
         first = self.queue.enqueue_if_idle("owner", "campaign-a", self.command("clock-1"))
         self.assertEqual(first.command_id, "clock-1")
+        self.assertIsNone(self.queue.enqueue_if_idle("owner", "campaign-a", self.command("clock-1")))
         self.assertIsNone(self.queue.enqueue_if_idle("owner", "campaign-a", self.command("clock-2")))
         lease = self.queue.claim_next("clock-worker")
         self.queue.complete(lease, new_revision=1, snapshot={"tick": 1})
