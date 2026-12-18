@@ -298,7 +298,7 @@ class PopulationCheckpointParticipantTests(unittest.TestCase):
             replayed_start = restarted_loop.run_tick(
                 1, 500, self.npcs, outcome_samples={}, decision_contexts=context,
             )
-            self.assertEqual(replayed_start.action_dispatches[0].status, "started")
+            self.assertEqual(replayed_start["action_dispatches"][0]["status"], "started")
             self.assertEqual(len(self.action_ledger.active()), 1)
 
             def fail_after_economy(phase, tick):
