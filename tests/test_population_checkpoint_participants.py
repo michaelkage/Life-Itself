@@ -159,6 +159,7 @@ class PopulationCheckpointParticipantTests(unittest.TestCase):
                     NPCRosterTransition(
                         births=(NPCBirth(NPCStateSnapshot.capture(NPC("npc-c"))),),
                         retirements=(NPCRetirement("npc-b"),),
+                        expected_active_ids=("npc-a", "npc-b"),
                     ),
                 )
                 raise RuntimeError("lifecycle phase failed")
