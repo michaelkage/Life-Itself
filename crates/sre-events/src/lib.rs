@@ -142,6 +142,45 @@ pub enum ReplayError {
     CursorOverflow,
 }
 
+
+/// Applies a journal suffix atomically to an in-memory state and advances the
+/// cursor only after every event succeeds. The caller must persist state and
+/// cursor together to obtain crash-safe replay semantics.
+pub fn apply_batch_atomic<S, T, E, F>(
+    state: &mut S,
+    journal: &EventJournal<T>,
+    cursor: &mut ReplayCursor,
+    max_events: usize,
+    mut apply: F,
+) -> Result<usize, ReplayApplyError<E>>
+where
+    S: Clone,
+    T: Clone + Eq,
+    F: FnMut(&mut S, &EventRecord<T>) -> Result<(), E>,
+{
+    let events = journal.replay_from(*cursor).map_err(ReplayApplyError::Cursor)?;
+    let count = events.len().min(max_events);
+    let checkpoint = state.clone();
+
+    for event in &events[..count] {
+        if let Err(error) = apply(state, event) {
+            *state = checkpoint;
+            return Err(ReplayApplyError::Apply(error));
+        }
+    }
+
+    cursor.advance(count, journal.records().len()).map_err(ReplayApplyError::Cursor)?;
+    Ok(count)
+}
+
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum ReplayApplyError<E> {
+    #[error(transparent)]
+    Cursor(#[from] ReplayError),
+    #[error("event application failed")]
+    Apply(E),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +232,44 @@ mod tests {
         cursor.advance(1, journal.records().len()).unwrap();
         assert_eq!(journal.replay_from(cursor).unwrap()[0].id, EventId::new(2));
         assert!(cursor.advance(2, journal.records().len()).is_err());
+    }
+
+
+    #[test]
+    fn failed_batch_restores_state_and_does_not_advance_cursor() {
+        let mut journal = EventJournal::default();
+        journal.append(event(1, 0, 3)).unwrap();
+        journal.append(event(2, 1, 5)).unwrap();
+        let mut state = vec![100_u32];
+        let mut cursor = ReplayCursor::at_start();
+
+        let result = apply_batch_atomic(&mut state, &journal, &mut cursor, 10, |state, record| {
+            if record.payload == 5 { return Err("injected failure"); }
+            state.push(record.payload);
+            Ok(())
+        });
+
+        assert_eq!(result, Err(ReplayApplyError::Apply("injected failure")));
+        assert_eq!(state, vec![100]);
+        assert_eq!(cursor.next_index(), 0);
+    }
+
+    #[test]
+    fn successful_batch_advances_cursor_after_all_events() {
+        let mut journal = EventJournal::default();
+        journal.append(event(1, 0, 3)).unwrap();
+        journal.append(event(2, 1, 5)).unwrap();
+        let mut state = Vec::new();
+        let mut cursor = ReplayCursor::at_start();
+
+        let count = apply_batch_atomic(&mut state, &journal, &mut cursor, 1, |state, record| {
+            state.push(record.payload);
+            Ok::<_, ()>(())
+        }).unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(state, vec![3]);
+        assert_eq!(cursor.next_index(), 1);
     }
 
     #[test]
