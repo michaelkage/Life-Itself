@@ -1,6 +1,6 @@
 //! Deterministic, append-only event journal with idempotent ingestion.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sre_core::EventId;
 use sre_domain::EventOrder;
 use std::collections::BTreeMap;
@@ -31,11 +31,30 @@ pub enum JournalError {
 
 /// Append-only journal. The BTreeMap provides deterministic ID lookup;
 /// records remain in canonical append order for replay.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct EventJournal<T> {
     records: Vec<EventRecord<T>>,
     #[serde(skip)]
     index_by_id: BTreeMap<EventId, usize>,
+}
+
+
+impl<'de, T> Deserialize<'de> for EventJournal<T>
+where
+    T: Deserialize<'de> + Clone + Eq,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire<T> {
+            records: Vec<EventRecord<T>>,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        EventJournal::from_records(wire.records).map_err(serde::de::Error::custom)
+    }
 }
 
 impl<T> Default for EventJournal<T> {
@@ -182,7 +201,7 @@ mod tests {
         let journal = EventJournal::from_records(original.clone()).unwrap();
         let encoded = postcard::to_allocvec(&journal).unwrap();
         let decoded: EventJournal<u32> = postcard::from_bytes(&encoded).unwrap();
-        let rebuilt = EventJournal::from_records(decoded.records).unwrap();
-        assert_eq!(rebuilt.get(EventId::new(2)).unwrap().payload, 10);
+        assert_eq!(decoded.get(EventId::new(2)).unwrap().payload, 10);
+        assert_eq!(decoded.append(event(3, 2, 11)), Ok(AppendOutcome::Appended { index: 2 }));
     }
 }
