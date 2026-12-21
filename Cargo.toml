@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sre-core",
+    "crates/sre-domain",
+    "crates/sre-runtime",
+    "crates/sre-persistence",
+    "crates/sre-benchmarks",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+repository = "https://github.com/michaelkage/Life-Itself"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = 1
+
+[profile.bench]
+inherits = "release"
+debug = true
