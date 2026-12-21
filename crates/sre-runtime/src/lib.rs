@@ -1,3 +1,7 @@
+mod transaction;
+
+pub use transaction::{CommitError, TickTransaction, VersionedState};
+
 //! Runtime transaction contracts. Subsystem execution is deliberately injected.
 
 use sre_core::{SimInstant, SimDuration};
