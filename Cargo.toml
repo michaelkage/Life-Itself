@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/sre-core",
     "crates/sre-domain",
+    "crates/sre-events",
     "crates/sre-runtime",
     "crates/sre-persistence",
     "crates/sre-benchmarks",
