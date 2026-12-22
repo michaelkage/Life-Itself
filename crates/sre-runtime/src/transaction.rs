@@ -11,7 +11,6 @@ impl<S> VersionedState<S> {
     pub const fn new(state: S) -> Self { Self { state, revision: 0 } }
     pub const fn revision(&self) -> u64 { self.revision }
     pub const fn state(&self) -> &S { &self.state }
-    pub fn state_mut_unchecked(&mut self) -> &mut S { &mut self.state }
 }
 
 /// Private working copy for an atomic in-memory tick.
