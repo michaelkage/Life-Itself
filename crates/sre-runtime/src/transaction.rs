@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn unpublished_work_is_discarded_on_rollback() {
-        let mut world = VersionedState::new(State { balance: 100, applied: vec![] });
+        let world = VersionedState::new(State { balance: 100, applied: vec![] });
         {
             let mut tick = TickTransaction::begin(&world);
             tick.state_mut().balance -= 30;
