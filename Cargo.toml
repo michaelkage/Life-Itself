@@ -13,7 +13,6 @@ members = [
 edition = "2021"
 rust-version = "1.82"
 license = "MIT"
-repository = "https://github.com/michaelkage/Life-Itself"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
