@@ -7,7 +7,9 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
-postcard.workspace = true
 thiserror.workspace = true
 sre-core = { path = "../sre-core" }
 sre-domain = { path = "../sre-domain" }
+
+[dev-dependencies]
+postcard.workspace = true
