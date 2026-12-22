@@ -1,10 +1,10 @@
+//! Runtime transaction contracts. Subsystem execution is deliberately injected.
+
 mod transaction;
 
 pub use transaction::{CommitError, TickTransaction, VersionedState};
 
-//! Runtime transaction contracts. Subsystem execution is deliberately injected.
-
-use sre_core::{SimInstant, SimDuration};
+use sre_core::{SimDuration, SimInstant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TickContext {
