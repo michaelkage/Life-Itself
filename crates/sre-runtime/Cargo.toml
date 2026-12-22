@@ -7,4 +7,3 @@ license.workspace = true
 
 [dependencies]
 sre-core = { path = "../sre-core" }
-sre-domain = { path = "../sre-domain" }
