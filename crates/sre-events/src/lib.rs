@@ -277,7 +277,7 @@ mod tests {
         let original = vec![event(1, 0, 9), event(2, 1, 10)];
         let journal = EventJournal::from_records(original.clone()).unwrap();
         let encoded = postcard::to_allocvec(&journal).unwrap();
-        let decoded: EventJournal<u32> = postcard::from_bytes(&encoded).unwrap();
+        let mut decoded: EventJournal<u32> = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(decoded.get(EventId::new(2)).unwrap().payload, 10);
         assert_eq!(decoded.append(event(3, 2, 11)), Ok(AppendOutcome::Appended { index: 2 }));
     }
