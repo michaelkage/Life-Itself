@@ -198,10 +198,15 @@ impl NpcActivityLedger {
         let recent_events = self.events(owner).filter(|event| event.tick <= tick)
             .rev_take(recent_limit)
             .into_iter().cloned().collect();
+        let active_activity = self.active(owner).filter(|activity| activity.started_tick <= tick).cloned();
+        let latest_activity = active_activity.clone().or_else(|| self.history(owner)
+            .filter(|activity| activity.last_progress_tick <= tick)
+            .max_by_key(|activity| (activity.last_progress_tick, activity.id)).cloned());
         NpcFollowSnapshot {
             owner,
             observed_tick: tick,
-            active_activity: self.active(owner).filter(|activity| activity.started_tick <= tick).cloned(),
+            active_activity,
+            latest_activity,
             recent_events,
             history_count: self.history(owner).filter(|activity| activity.last_progress_tick <= tick).count(),
             presence: None,
@@ -220,6 +225,8 @@ pub struct NpcFollowSnapshot {
     pub owner: NpcId,
     pub observed_tick: SimInstant,
     pub active_activity: Option<NpcActivity>,
+    /// Most recent activity, including one that has just completed or been interrupted.
+    pub latest_activity: Option<NpcActivity>,
     pub recent_events: Vec<ActivityEvent>,
     pub history_count: usize,
     /// Authoritative presence and route state, not a camera-side approximation.
