@@ -721,6 +721,51 @@ mod tests {
         assert_eq!(book.add(RoutineBlock { id: 2, owner: NpcId(1), start_minute: 530, end_minute: 600, activity: "travel".into(), location: None }), Err(PopulationError::OverlappingRoutine(NpcId(1))));
     }
     #[test]
+    fn routine_disruptions_resolve_deterministically_and_replay_conflicts() {
+        let definition = RoutineDefinition {
+            id: 41, owner: NpcId(1), start_minute: 480, end_minute: 600,
+            activity: "work".into(), location: Some(LocationId(8)), priority_milli: 800,
+            flexibility_minutes: 10, fallback_activity: Some("remote_work".into()),
+            fallback_location: Some(LocationId(9)),
+        };
+        let disruption = RoutineDisruption {
+            id: 7, owner: NpcId(1), kind: RoutineDisruptionKind::Traffic,
+            severity_milli: 900, start_minute: 480, end_minute: 540,
+            affected_location: Some(LocationId(8)), delay_minutes: 25,
+            alternative_activity: None, alternative_location: None,
+        };
+        let mut ledger = RoutineExecutionLedger::default();
+        let result = ledger.execute(SimInstant::from_ticks(2), 500, &definition, &[disruption.clone()], 100).unwrap();
+        assert_eq!(result.resolution.outcome, RoutineOutcome::Redirected);
+        assert_eq!(result.resolution.actual_activity, "remote_work");
+        assert_eq!(ledger.execute(SimInstant::from_ticks(2), 500, &definition, &[disruption.clone()], 100).unwrap(), result);
+        assert!(matches!(ledger.execute(SimInstant::from_ticks(2), 500, &definition, &[disruption], 101), Err(PopulationError::ConflictingRoutineReplay(_))));
+    }
+
+    #[test]
+    fn population_executes_only_due_owner_routines_and_requires_explicit_samples() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(1), npc(1, PopulationTier::Full));
+        state.npcs.insert(NpcId(2), npc(2, PopulationTier::Dormant));
+        state.routine_plans.add(RoutineDefinition {
+            id: 51, owner: NpcId(1), start_minute: 400, end_minute: 600,
+            activity: "work".into(), location: Some(LocationId(10)), priority_milli: 500,
+            flexibility_minutes: 5, fallback_activity: None, fallback_location: None,
+        }).unwrap();
+        state.routine_plans.add(RoutineDefinition {
+            id: 52, owner: NpcId(2), start_minute: 400, end_minute: 600,
+            activity: "sleep".into(), location: Some(LocationId(11)), priority_milli: 500,
+            flexibility_minutes: 5, fallback_activity: None, fallback_location: None,
+        }).unwrap();
+        let owners = BTreeSet::from([NpcId(1)]);
+        assert!(matches!(state.execute_routines(SimInstant::from_ticks(1), 500, &owners, &[], &BTreeMap::new()), Err(PopulationError::MissingRoutineSample(51))));
+        let result = state.execute_routines(SimInstant::from_ticks(1), 500, &owners, &[], &BTreeMap::from([(51, 0)])).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].resolution.outcome, RoutineOutcome::OnTime);
+        assert_eq!(state.routine_executions.iter().count(), 1);
+    }
+
+    #[test]
     fn travel_carries_budget_across_edges_and_presence_follows_it() {
         let mut state = PopulationState::default();
         state.npcs.insert(NpcId(1), npc(1, PopulationTier::Full));
