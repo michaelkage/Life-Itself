@@ -404,7 +404,7 @@ impl Economy {
                 Posting { account: cash_account, side: Side::Credit, amount_minor: total },
             ]
         } else {
-            let held = self.holdings.get(&(trader, instrument_id)).copied().unwrap_or(0);
+            let held = self.holding(trader, instrument_id);
             if held < units { return Err(EconomyError::InvalidUnitCount); }
             vec![
                 Posting { account: cash_account, side: Side::Debit, amount_minor: total },
@@ -579,6 +579,17 @@ mod tests {
         let mut config = GameplayConfig::default();
         config.enable_in_game_browser = false;
         assert_eq!(e.browser_snapshot(&config), Err(EconomyError::FeatureDisabled("in-game browser")));
+    }
+
+    #[test]
+    fn economy_state_round_trips_through_snapshot_codec() {
+        let mut e = funded_economy();
+        e.add_instrument(MarketInstrument { id: AssetId(42), symbol: "SIM".into(), price: money(75), outstanding_units: 1000 }).unwrap();
+        e.trade_stock(&GameplayConfig::default(), TransactionId(42), 9, AccountId(1), AccountId(2), AssetId(42), 2, true).unwrap();
+        let bytes = postcard::to_allocvec(&e).unwrap();
+        let decoded: Economy = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded, e);
+        assert_eq!(decoded.holding(9, AssetId(42)), 2);
     }
 
     #[test]
