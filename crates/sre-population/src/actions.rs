@@ -89,6 +89,17 @@ pub struct ActionEvent {
     pub description: String,
 }
 
+struct ActionEventDraft {
+    owner: NpcId,
+    tick: SimInstant,
+    kind: ActionEventKind,
+    execution_id: Option<u64>,
+    action_id: Option<ActionId>,
+    progress_ticks: u32,
+    duration_ticks: u32,
+    description: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ActiveAction {
     pub execution_id: u64,
@@ -179,7 +190,7 @@ impl ActionRuntime {
         let actions = found.ok_or(ActionError::NoPlan { owner, expansions })?;
         let plan = ActionPlan { owner, goal, actions, planned_at: tick, expansions };
         self.npcs.get_mut(&owner).expect("state inserted").plan = Some(plan.clone());
-        self.emit(owner, tick, ActionEventKind::Planned, None, None, 0, 0, "deterministic action plan selected")?;
+        self.emit(ActionEventDraft { owner, tick, kind: ActionEventKind::Planned, execution_id: None, action_id: None, progress_ticks: 0, duration_ticks: 0, description: "deterministic action plan selected".into() })?;
         Ok(plan)
     }
 
@@ -219,7 +230,7 @@ impl ActionRuntime {
         };
         state.active = Some(active.clone());
         self.next_execution_id = execution_id;
-        self.emit(owner, tick, ActionEventKind::Started, Some(execution_id), Some(action_id), 0, definition.duration_ticks, format!("started {}", definition.name))?;
+        self.emit(ActionEventDraft { owner, tick, kind: ActionEventKind::Started, execution_id: Some(execution_id), action_id: Some(action_id), progress_ticks: 0, duration_ticks: definition.duration_ticks, description: format!("started {}", definition.name) })?;
         Ok(Some(active))
     }
 
@@ -241,7 +252,7 @@ impl ActionRuntime {
             }
             self.npcs.get_mut(&owner).expect("state exists").active = None;
             activities.set_status(owner, tick, ActivityStatus::Interrupted, format!("{} interrupted: preconditions no longer hold", definition.name))?;
-            let event = self.emit(owner, tick, ActionEventKind::Interrupted, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, "live precondition invalidated the action")?;
+            let event = self.emit(ActionEventDraft { owner, tick, kind: ActionEventKind::Interrupted, execution_id: Some(active.execution_id), action_id: Some(active.action_id), progress_ticks: active.progress_ticks, duration_ticks: active.duration_ticks, description: "live precondition invalidated the action".into() })?;
             return Ok(Some(event));
         }
         let elapsed_ticks = tick.ticks().saturating_sub(active.last_advanced_tick.ticks())
@@ -252,7 +263,7 @@ impl ActionRuntime {
         activities.advance(owner, tick, progress, None, format!("{} in progress", definition.name))?;
         if active.progress_ticks < active.duration_ticks {
             self.npcs.get_mut(&owner).expect("state exists").active = Some(active.clone());
-            let event = self.emit(owner, tick, ActionEventKind::Progressed, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, format!("{} progressing", definition.name))?;
+            let event = self.emit(ActionEventDraft { owner, tick, kind: ActionEventKind::Progressed, execution_id: Some(active.execution_id), action_id: Some(active.action_id), progress_ticks: active.progress_ticks, duration_ticks: active.duration_ticks, description: format!("{} progressing", definition.name) })?;
             return Ok(Some(event));
         }
         let state = self.npcs.get_mut(&owner).expect("state exists");
@@ -270,22 +281,22 @@ impl ActionRuntime {
         goals.update_progress(active.goal, combined_goal_progress, None)
             .map_err(|error| ActionError::GoalUpdateFailed(error.to_string()))?;
         activities.set_status(owner, tick, ActivityStatus::Completed, format!("{} completed", definition.name))?;
-        let event = self.emit(owner, tick, ActionEventKind::Completed, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, format!("{} completed; effects committed", definition.name))?;
+        let event = self.emit(ActionEventDraft { owner, tick, kind: ActionEventKind::Completed, execution_id: Some(active.execution_id), action_id: Some(active.action_id), progress_ticks: active.progress_ticks, duration_ticks: active.duration_ticks, description: format!("{} completed; effects committed", definition.name) })?;
         Ok(Some(event))
     }
 
-    fn emit(
-        &mut self, owner: NpcId, tick: SimInstant, kind: ActionEventKind,
-        execution_id: Option<u64>, action_id: Option<ActionId>, progress_ticks: u32,
-        duration_ticks: u32, description: impl Into<String>,
-    ) -> Result<ActionEvent, ActionError> {
-        let next = self.next_event_id.get(&owner).copied().unwrap_or(1);
-        let following = next.checked_add(1).ok_or(ActionError::EventIdExhausted(owner))?;
-        let description = description.into();
-        if description.trim().is_empty() { return Err(ActionError::EmptyDescription); }
-        let event = ActionEvent { id: next, owner, tick, kind, execution_id, action_id, progress_ticks, duration_ticks, description };
-        self.events.insert((owner, next), event.clone());
-        self.next_event_id.insert(owner, following);
+    fn emit(&mut self, draft: ActionEventDraft) -> Result<ActionEvent, ActionError> {
+        let next = self.next_event_id.get(&draft.owner).copied().unwrap_or(1);
+        let following = next.checked_add(1).ok_or(ActionError::EventIdExhausted(draft.owner))?;
+        if draft.description.trim().is_empty() { return Err(ActionError::EmptyDescription); }
+        let event = ActionEvent {
+            id: next, owner: draft.owner, tick: draft.tick, kind: draft.kind,
+            execution_id: draft.execution_id, action_id: draft.action_id,
+            progress_ticks: draft.progress_ticks, duration_ticks: draft.duration_ticks,
+            description: draft.description,
+        };
+        self.events.insert((draft.owner, next), event.clone());
+        self.next_event_id.insert(draft.owner, following);
         Ok(event)
     }
 }
