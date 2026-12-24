@@ -690,9 +690,63 @@ impl HouseholdLedger {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub activities: NpcActivityLedger, pub social_trust: SocialTrustLedger, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
+pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub activities: NpcActivityLedger, pub travel_purposes: BTreeMap<u64, TravelPurpose>, pub social_trust: SocialTrustLedger, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
 impl PopulationState {
     pub fn roster(&self) -> BTreeSet<NpcId> { self.npcs.values().filter(|npc| npc.alive).map(|npc| npc.id).collect() }
+
+    /// Starts travel only when an explicit life goal, need, relationship,
+    /// employment, emergency, or player command explains the destination.
+    /// Both ledgers are staged before either is published.
+    pub fn start_purposeful_travel(
+        &mut self, journey: TravelJourney, purpose: TravelPurpose, vehicle: bool,
+    ) -> Result<(), PopulationError> {
+        purpose.validate()?;
+        if !self.roster().contains(&journey.owner) { return Err(PopulationError::RosterMismatch); }
+        if self.activities.active(journey.owner).is_some() { return Err(PopulationError::NpcAlreadyOccupied(journey.owner)); }
+        if self.travel_purposes.contains_key(&journey.id) { return Err(PopulationError::DuplicateJourney(journey.id)); }
+        let mut staged_travel = self.travel.clone();
+        staged_travel.start(journey.clone())?;
+        let activity = NpcActivity {
+            id: journey.id,
+            owner: journey.owner,
+            kind: if vehicle { ActivityKind::VehicleTravel } else { ActivityKind::Travelling },
+            status: ActivityStatus::Approaching,
+            purpose: match &purpose {
+                TravelPurpose::Goal(id) => ActivityPurpose::Goal(*id),
+                TravelPurpose::Employment(id) => ActivityPurpose::Employment(*id),
+                TravelPurpose::Need(value) => ActivityPurpose::Need(value.clone()),
+                TravelPurpose::Social(id) => ActivityPurpose::Social(*id),
+                TravelPurpose::Emergency(value) => ActivityPurpose::Emergency(value.clone()),
+                TravelPurpose::PlayerCommand(value) => ActivityPurpose::PlayerDirected(value.clone()),
+            },
+            started_tick: journey.started_tick,
+            last_progress_tick: journey.started_tick,
+            location: Some(journey.origin),
+            destination: Some(journey.destination),
+            progress_milli: 0,
+            participants: BTreeSet::new(),
+        };
+        let mut staged_activities = self.activities.clone();
+        staged_activities.begin(activity)?;
+        self.travel = staged_travel;
+        self.activities = staged_activities;
+        self.travel_purposes.insert(journey.id, purpose);
+        Ok(())
+    }
+
+    /// Returns the same authoritative activity, presence and journey state
+    /// that the simulation tick advances. Rendering adapters may follow this
+    /// snapshot but must not synthesize actions or movement.
+    pub fn follow_npc(&self, owner: NpcId, tick: SimInstant, recent_limit: usize) -> Option<NpcFollowSnapshot> {
+        if !self.roster().contains(&owner) { return None; }
+        let mut snapshot = self.activities.follow(owner, tick, recent_limit);
+        snapshot.presence = self.presence.get(owner).cloned();
+        snapshot.journey = self.travel.journeys()
+            .filter(|journey| journey.owner == owner && journey.started_tick <= tick)
+            .max_by_key(|journey| (journey.started_tick, journey.id))
+            .cloned();
+        Some(snapshot)
+    }
     pub fn schedule(&mut self, tick: SimInstant, cadence: &LodCadence) -> Result<PopulationSchedule, PopulationError> {
         let roster = self.roster();
         let tiers: BTreeMap<_, _> = self.npcs.values().filter(|npc| npc.alive).map(|npc| (npc.id, npc.tier)).collect();
@@ -787,6 +841,7 @@ pub enum PopulationError {
     #[error("NPC {0:?} has no authoritative initial presence")] MissingInitialPresence(NpcId),
     #[error("presence conflicts with journey for NPC {0:?}")] PresenceJourneyConflict(NpcId),
     #[error("population roster and tier map do not match")] RosterMismatch,
+    #[error("NPC {0:?} is already performing another activity")] NpcAlreadyOccupied(NpcId),
     #[error("population schedule replay conflicts at tick {0:?}")] ConflictingScheduleReplay(SimInstant),
 }
 
