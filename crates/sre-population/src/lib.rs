@@ -203,8 +203,15 @@ impl TravelJourney {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TravelAdvance { pub journey_id: u64, pub owner: NpcId, pub from: LocationId, pub to: LocationId, pub budget_used: u64, pub arrived: bool, pub status: JourneyStatus }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct TravelTickRecord {
+    budgets: Vec<(NpcId, u64)>,
+    closed_edges: Vec<RouteEdgeId>,
+    advances: Vec<TravelAdvance>,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct TravelLedger { journeys: BTreeMap<u64, TravelJourney>, tick_results: BTreeMap<SimInstant, (Vec<(NpcId, u64)>, Vec<RouteEdgeId>, Vec<TravelAdvance>)> }
+pub struct TravelLedger { journeys: BTreeMap<u64, TravelJourney>, tick_results: BTreeMap<SimInstant, TravelTickRecord> }
 impl TravelLedger {
     pub fn start(&mut self, journey: TravelJourney) -> Result<(), PopulationError> {
         journey.validate()?;
@@ -217,8 +224,12 @@ impl TravelLedger {
     }
     pub fn advance(&mut self, tick: SimInstant, budgets: &BTreeMap<NpcId, u64>, closed_edges: &BTreeSet<RouteEdgeId>) -> Result<Vec<TravelAdvance>, PopulationError> {
         let signature = (budgets.iter().map(|(owner, budget)| (*owner, *budget)).collect::<Vec<_>>(), closed_edges.iter().copied().collect::<Vec<_>>());
-        if let Some((prior_budgets, prior_closed_edges, prior)) = self.tick_results.get(&tick) {
-            return if prior_budgets == &signature.0 && prior_closed_edges == &signature.1 { Ok(prior.clone()) } else { Err(PopulationError::ConflictingTravelReplay(tick)) };
+        if let Some(prior) = self.tick_results.get(&tick) {
+            return if prior.budgets == signature.0 && prior.closed_edges == signature.1 {
+                Ok(prior.advances.clone())
+            } else {
+                Err(PopulationError::ConflictingTravelReplay(tick))
+            };
         }
         if self.tick_results.keys().next_back().is_some_and(|last| tick <= *last) { return Err(PopulationError::TickRegression); }
         if self.journeys.values().any(|journey| journey.status != JourneyStatus::Arrived && tick < journey.started_tick) {
@@ -242,7 +253,7 @@ impl TravelLedger {
             if arrived { journey.status = JourneyStatus::Arrived; journey.arrived_tick = Some(tick); }
             updates.push(TravelAdvance { journey_id: journey.id, owner: journey.owner, from: initial, to: journey.path[journey.edge_index], budget_used: original_budget - budget, arrived, status: journey.status });
         }
-        self.tick_results.insert(tick, (signature.0, signature.1, updates.clone()));
+        self.tick_results.insert(tick, TravelTickRecord { budgets: signature.0, closed_edges: signature.1, advances: updates.clone() });
         Ok(updates)
     }
     pub fn journey(&self, id: u64) -> Option<&TravelJourney> { self.journeys.get(&id) }
@@ -253,8 +264,15 @@ impl TravelLedger {
 pub enum PresenceStatus { AtLocation, Travelling, Blocked, Unreachable }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NpcPresence { pub owner: NpcId, pub status: PresenceStatus, pub location: LocationId, pub journey_id: Option<u64>, pub edge_id: Option<RouteEdgeId>, pub edge_progress: u64, pub updated_tick: SimInstant }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct PresenceTickRecord {
+    roster: Vec<NpcId>,
+    journeys: Vec<(NpcId, u64, JourneyStatus, usize, u64)>,
+    records: Vec<NpcPresence>,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PresenceLedger { records: BTreeMap<NpcId, NpcPresence>, sync_ticks: BTreeMap<SimInstant, (Vec<NpcId>, Vec<(NpcId, u64, JourneyStatus, usize, u64)>, Vec<NpcPresence>)> }
+pub struct PresenceLedger { records: BTreeMap<NpcId, NpcPresence>, sync_ticks: BTreeMap<SimInstant, PresenceTickRecord> }
 impl PresenceLedger {
     pub fn place(&mut self, record: NpcPresence) -> Result<(), PopulationError> {
         if let Some(previous) = self.records.get(&record.owner) {
@@ -268,8 +286,12 @@ impl PresenceLedger {
     pub fn synchronize(&mut self, tick: SimInstant, roster: &BTreeSet<NpcId>, travel: &TravelLedger) -> Result<Vec<NpcPresence>, PopulationError> {
         let roster_signature: Vec<_> = roster.iter().copied().collect();
         let signature: Vec<_> = travel.journeys().map(|j| (j.owner, j.id, j.status, j.edge_index, j.edge_progress)).collect();
-        if let Some((prior_roster, prior_signature, prior)) = self.sync_ticks.get(&tick) {
-            return if prior_roster == &roster_signature && prior_signature == &signature { Ok(prior.clone()) } else { Err(PopulationError::ConflictingPresenceReplay(tick)) };
+        if let Some(prior) = self.sync_ticks.get(&tick) {
+            return if prior.roster == roster_signature && prior.journeys == signature {
+                Ok(prior.records.clone())
+            } else {
+                Err(PopulationError::ConflictingPresenceReplay(tick))
+            };
         }
         if self.sync_ticks.keys().next_back().is_some_and(|last| tick <= *last) { return Err(PopulationError::TickRegression); }
         if self.records.keys().any(|owner| !roster.contains(owner)) { return Err(PopulationError::RosterMismatch); }
@@ -302,7 +324,7 @@ impl PresenceLedger {
         }
         updates.sort_by_key(|record| record.owner);
         for update in &updates { self.records.insert(update.owner, update.clone()); }
-        self.sync_ticks.insert(tick, (roster_signature, signature, updates.clone()));
+        self.sync_ticks.insert(tick, PresenceTickRecord { roster: roster_signature, journeys: signature, records: updates.clone() });
         Ok(updates)
     }
 }
