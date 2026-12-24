@@ -201,7 +201,7 @@ impl NpcActivityLedger {
             observed_tick: tick,
             active_activity: self.active(owner).filter(|activity| activity.started_tick <= tick).cloned(),
             recent_events,
-            history_count: self.history(owner).count(),
+            history_count: self.history(owner).filter(|activity| activity.last_progress_tick <= tick).count(),
             presence: None,
             journey: None,
         }
