@@ -274,7 +274,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{GoalBook, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, RoutineOutcome, SocialInteraction, TrustDirection, TravelJourney};
+    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, RoutineOutcome, SocialInteraction, TrustDirection, TravelJourney};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -594,4 +594,53 @@ mod tests {
         assert_eq!(left.journal(), right.journal());
         assert_eq!(left.tick(), right.tick());
     }
+    #[test]
+    fn multi_tick_npc_action_is_committed_inside_the_atomic_population_tick() {
+        let mut state = funded_state();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(50), owner: NpcId(50), category: "prepare food".into(),
+            priority_milli: 500, created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO,
+            deadline_tick: None, progress_milli: 0, confidence_milli: 900,
+            dependencies: vec![], related_entities: vec![], status: GoalStatus::Active,
+        }).unwrap();
+        state.population.npcs.insert(NpcId(50), NpcRecord {
+            id: NpcId(50), household: HouseholdId(50), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+        });
+        state.population.initialize_npc_action_state(
+            NpcId(50), BTreeSet::from(["has_food".to_string()]),
+            BTreeMap::from([(ResourceId(1), 1)]),
+        ).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.register(ActionDefinition {
+            id: ActionId(50), name: "prepare a meal".into(), activity: ActivityKind::Eating,
+            duration_ticks: 2, preconditions: BTreeSet::from(["has_food".to_string()]),
+            add_effects: BTreeSet::from(["meal_ready".to_string()]), remove_effects: BTreeSet::new(),
+            resource_costs: BTreeMap::from([(ResourceId(1), 1)]), goal_progress_milli: 1_000,
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let options = PopulationTickOptions { action_catalog: Some(&catalog), ..PopulationTickOptions::empty() };
+        let (_, started) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert_eq!(started.action_events[0].kind, sre_population::ActionEventKind::Started);
+        assert!(!runtime.state().population.actions.state(NpcId(50)).unwrap().facts.contains("meal_ready"));
+        let options = PopulationTickOptions { action_catalog: Some(&catalog), ..PopulationTickOptions::empty() };
+        let (_, progressed) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(2), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert_eq!(progressed.action_events[0].kind, sre_population::ActionEventKind::Progressed);
+        assert!(!runtime.state().population.actions.state(NpcId(50)).unwrap().facts.contains("meal_ready"));
+        let options = PopulationTickOptions { action_catalog: Some(&catalog), ..PopulationTickOptions::empty() };
+        let (_, completed) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(3), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert_eq!(completed.action_events[0].kind, sre_population::ActionEventKind::Completed);
+        assert!(runtime.state().population.actions.state(NpcId(50)).unwrap().facts.contains("meal_ready"));
+        assert_eq!(runtime.state().population.npcs[&NpcId(50)].goals.get(GoalId(50)).unwrap().status, GoalStatus::Completed);
+        let follow = runtime.state().population.follow_npc(NpcId(50), SimInstant::from_ticks(3), 20).unwrap();
+        assert_eq!(follow.latest_activity.unwrap().status, sre_population::ActivityStatus::Completed);
+    }
+
 }
