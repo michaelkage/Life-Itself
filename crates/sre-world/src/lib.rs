@@ -12,7 +12,7 @@ mod journal;
 mod sandbox;
 
 pub use adapters::{
-    EmergencyDispatchAdapter, HospitalityAdapter, NpcCombatAdapter,
+    EmergencyDispatchAdapter, HospitalityAdapter, NpcCombatAdapter, SandboxPresentationAdapter,
     SubmarinePhysicsAdapter, VehicleInteriorAdapter,
 };
 pub use combat::{
