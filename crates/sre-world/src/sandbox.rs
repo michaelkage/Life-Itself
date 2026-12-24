@@ -418,3 +418,17 @@ mod tests {
         assert_eq!(presentation, EquipmentPresentation::default());
     }
 }
+
+
+    #[test]
+    fn equipment_changes_are_gated_and_emit_typed_events() {
+        let config = GameplayConfig::default();
+        let mut presentation = EquipmentPresentation::default();
+        assert_eq!(presentation.set_holster(&config, HolsterSide::Left, Some(55)),
+            Ok(EquipmentEvent::HolsterChanged { side: HolsterSide::Left, weapon_id: Some(55) }));
+        assert_eq!(presentation.set_hand_accessory(&config, HolsterSide::Right, Some(HandAccessoryKind::Gloves)),
+            Ok(EquipmentEvent::AccessoryChanged { side: HolsterSide::Right, accessory: Some(HandAccessoryKind::Gloves) }));
+        let disabled = GameplayConfig { enable_visible_holsters: false, ..config };
+        assert_eq!(presentation.set_holster(&disabled, HolsterSide::Left, None),
+            Err(SandboxError::FeatureDisabled("visible_holsters")));
+    }
