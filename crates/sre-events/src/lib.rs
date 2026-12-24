@@ -122,9 +122,9 @@ impl<T: Clone + Eq> EventJournal<T> {
                 if accepted[accepted_index] != record {
                     return Err(JournalError::ConflictingDuplicate(record.id.get()));
                 }
-                outcomes.push(AppendOutcome::Duplicate {
-                    index: self.records.len() + accepted_index,
-                });
+                let index = self.records.len().checked_add(accepted_index)
+                    .ok_or(JournalError::IndexOverflow)?;
+                outcomes.push(AppendOutcome::Duplicate { index });
                 continue;
             }
 
@@ -138,12 +138,12 @@ impl<T: Clone + Eq> EventJournal<T> {
             }
 
             let accepted_index = accepted.len();
+            let index = self.records.len().checked_add(accepted_index)
+                .ok_or(JournalError::IndexOverflow)?;
             staged_ids.insert(record.id, accepted_index);
             previous_order = Some(record.order);
             accepted.push(record);
-            outcomes.push(AppendOutcome::Appended {
-                index: self.records.len() + accepted_index,
-            });
+            outcomes.push(AppendOutcome::Appended { index });
         }
 
         self.records.try_reserve(accepted.len()).map_err(|_| JournalError::IndexOverflow)?;
