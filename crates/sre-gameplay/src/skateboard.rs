@@ -60,7 +60,7 @@ impl SkateboardCombo {
             if tick - previous > 180 { self.score = 0; self.trick_count = 0; self.multiplier = 0; }
         }
         if !landing.clean { self.score = 0; self.trick_count = 0; self.multiplier = 0; self.last_tick = Some(tick); return Ok(0); }
-        let base = match landing.trick {
+        let base: u32 = match landing.trick {
             SkateboardTrick::Ollie => 100,
             SkateboardTrick::Manual => 80,
             SkateboardTrick::ShoveIt => 180,
