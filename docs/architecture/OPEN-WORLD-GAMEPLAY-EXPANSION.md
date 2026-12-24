@@ -30,7 +30,7 @@ The `sre-config` crate owns the serialized contract. Feature names and enum spel
 
 ### Phase 1 — Core physics and controls
 
-Implement control intent and authoritative state transitions for first-person mode, airborne vehicle control and inversion recovery, weapon loadout policy, dual wield, prone, and sprint input. Physics adapters apply the simulation's normalized control outputs to their native solver. Submarine buoyancy and pressure constraints share the vehicle physics contract but are scheduled after the initial land/air handling.
+Implemented in the Rust gameplay layer: first-person camera-mode selection; normalized airborne pitch/roll and inverted-recovery intent; arcade/realistic weapon-slot policy; dual-wield compatibility; prone stance with movement, hitbox, and sway modifiers; and tap/toggle sprint state. `PlayerCameraPort` and `VehiclePhysicsPort` define the engine boundary. Concrete engine implementations still need to bind head/eye transforms, viewmodels, dashboard cameras, and solver-specific torque. Submarine buoyancy and pressure constraints share the vehicle physics contract but are scheduled after the initial land/air handling.
 
 ### Phase 2 — Economy and UI
 
