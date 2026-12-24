@@ -108,13 +108,14 @@ impl Ledger {
         let mut credit_total = 0_i128;
         for posting in &transaction.postings {
             if posting.amount_minor <= 0 { return Err(EconomyError::InvalidPostingAmount); }
-            let account = self.accounts.get(&posting.account).ok_or(EconomyError::UnknownAccount(posting.account))?;
+            if !self.accounts.contains_key(&posting.account) {
+                return Err(EconomyError::UnknownAccount(posting.account));
+            }
             let amount = i128::from(posting.amount_minor);
             let delta = match posting.side {
                 Side::Debit => { debit_total += amount; amount }
                 Side::Credit => { credit_total += amount; -amount }
             };
-            let _ = account;
             *totals.entry(posting.account).or_default() += delta;
         }
         if debit_total != credit_total { return Err(EconomyError::UnbalancedTransaction); }
