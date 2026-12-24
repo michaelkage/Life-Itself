@@ -294,7 +294,7 @@ pub enum RuntimeRestoreError {
             u64::MAX,
         ).unwrap();
         let mut runtime = runtime;
-        let result = runtime.execute_tick(SimInstant::from_ticks(11), |_, _| {
+        let result = runtime.execute_tick(SimInstant::from_ticks(11), |_, _| -> Result<(), ()> {
             panic!("stage must not execute when revision cannot advance");
         });
         assert_eq!(result, Err(AtomicTickError::RevisionOverflow));
