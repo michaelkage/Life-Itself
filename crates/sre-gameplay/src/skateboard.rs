@@ -70,7 +70,7 @@ impl SkateboardCombo {
         };
         let speed_bonus = u32::from(landing.speed_permille.min(1500)) / 10;
         let rotation_bonus = u32::from(landing.rotation_permille.min(2000)) / 20;
-        self.multiplier = self.multiplier.saturating_add(1).max(1).min(10);
+        self.multiplier = self.multiplier.saturating_add(1).clamp(1, 10);
         self.trick_count = self.trick_count.saturating_add(1);
         let points = base.checked_add(speed_bonus).and_then(|v| v.checked_add(rotation_bonus))
             .and_then(|v| v.checked_mul(u32::from(self.multiplier)))
