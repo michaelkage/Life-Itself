@@ -8,6 +8,7 @@ mod combat;
 mod dispatch;
 mod hospitality;
 mod interiors;
+mod journal;
 
 pub use adapters::{
     EmergencyDispatchAdapter, HospitalityAdapter, NpcCombatAdapter,
@@ -26,6 +27,7 @@ pub use hospitality::{
     MenuItem, Restaurant, RestaurantEvent, RestaurantOrder, RestaurantOrderRequest,
     RestaurantOrderState, SleepRecovery, Table,
 };
+pub use journal::WorldEventStream;
 pub use interiors::{
     advance_submarine, board_vehicle, exit_vehicle, resolve_water_impact,
     DiveOutcome, InteriorEvent, InteriorKind, InteriorSeat, SubmarineEvent,

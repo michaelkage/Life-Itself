@@ -9,6 +9,9 @@ license.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 sre-config = { path = "../sre-config" }
+sre-core = { path = "../sre-core" }
+sre-domain = { path = "../sre-domain" }
+sre-events = { path = "../sre-events" }
 
 [dev-dependencies]
 serde_json.workspace = true

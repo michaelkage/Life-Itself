@@ -59,7 +59,7 @@ Implemented in the engine-independent `sre-world` crate:
 - Configurable combat-zone policy for weapon actions, warning shots, and safe-zone vehicle access.
 - NPC combat dispositions driven by perceived threat, panic, courage, skill, cover, law-enforcement role, and zone policy; outcomes include routine continuation, cover, flee, cower, self-defence, engagement, and assistance calls.
 
-All transitions return typed serializable domain events and use integer simulation inputs; no wall-clock or process-global randomness is involved. The crate exposes authoritative state and decisions, not engine movement, collision, pathfinding, animation, vehicle spawning, UI, or emergency-service presentation. Those remain adapter responsibilities. Phase 3 tests cover state transitions, feature gates, policy overrides, and persistence round trips.
+All transitions return typed serializable domain events and use integer simulation inputs; no wall-clock or process-global randomness is involved. `WorldEventStream` journals those events through the shared canonical, idempotent `sre-events` journal, with ordered replay and snapshot index reconstruction. `WorldState` is a serializable snapshot boundary. The crate exposes authoritative state and decisions, not engine movement, collision, pathfinding, animation, vehicle spawning, UI, or emergency-service presentation. Those remain adapter responsibilities. Phase 3 tests cover state transitions, feature gates, policy overrides, journal replay, and persistence round trips.
 
 Configuration adds explicit `enable_hotel_lodging`, `enable_emergency_dispatch`, and `enable_combat_zone_policies` switches. Existing partial config files remain compatible because omitted fields inherit defaults.
 
