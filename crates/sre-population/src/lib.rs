@@ -700,13 +700,14 @@ impl PopulationState {
         Ok(schedule)
     }
     pub fn apply_social_interactions(
-        &mut self, due_owners: &BTreeSet<NpcId>, interactions: &[SocialInteraction],
+        &mut self, tick: SimInstant, due_owners: &BTreeSet<NpcId>, interactions: &[SocialInteraction],
     ) -> Result<Vec<SocialTrustState>, PopulationError> {
         let roster = self.roster();
         for item in interactions {
             if !roster.contains(&item.observer) || !roster.contains(&item.target) {
                 return Err(PopulationError::RosterMismatch);
             }
+            if item.observed_tick > tick { return Err(PopulationError::FutureSocialInteraction(item.id)); }
         }
         let eligible: Vec<_> = interactions.iter().filter(|item| due_owners.contains(&item.observer) && due_owners.contains(&item.target)).cloned().collect();
         self.social_trust.add_many(&eligible)
@@ -762,6 +763,7 @@ pub enum PopulationError {
     #[error("social trust prior is invalid")] InvalidSocialTrustPrior,
     #[error("social interaction {0} is invalid")] InvalidSocialInteraction(u64),
     #[error("social interaction {0} conflicts with existing history")] ConflictingSocialInteraction(u64),
+    #[error("social interaction {0} is dated after the current population tick")] FutureSocialInteraction(u64),
     #[error("routine {0} is invalid")] InvalidRoutine(u64),
     #[error("routine {0} already exists")] DuplicateRoutine(u64),
     #[error("routine disruption {0} is invalid")] InvalidRoutineDisruption(u64),
@@ -848,9 +850,9 @@ mod tests {
             id: 9, observer: NpcId(1), target: NpcId(2), direction: TrustDirection::Build,
             strength_milli: 1_000, observed_tick: SimInstant::from_ticks(1), context: "helped".into(),
         };
-        assert!(state.apply_social_interactions(&BTreeSet::from([NpcId(1)]), &[interaction.clone()]).unwrap().is_empty());
+        assert!(state.apply_social_interactions(SimInstant::from_ticks(1), &BTreeSet::from([NpcId(1)]), &[interaction.clone()]).unwrap().is_empty());
         assert_eq!(state.social_trust.interactions().count(), 0);
-        state.apply_social_interactions(&BTreeSet::from([NpcId(1), NpcId(2)]), &[interaction]).unwrap();
+        state.apply_social_interactions(SimInstant::from_ticks(1), &BTreeSet::from([NpcId(1), NpcId(2)]), &[interaction]).unwrap();
         assert_eq!(state.social_trust.get(NpcId(1), NpcId(2)).trust_milli, 1_000);
     }
 
