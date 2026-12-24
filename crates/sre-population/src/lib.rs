@@ -193,7 +193,11 @@ impl TravelJourney {
             if edge.from != self.path[index] || edge.to != self.path[index + 1] || edge.cost_units == 0 { return Err(PopulationError::InvalidJourney(self.id)); }
         }
         if self.edge_index > self.edges.len() || (self.edge_index < self.edges.len() && self.edge_progress >= self.edges[self.edge_index].cost_units) { return Err(PopulationError::InvalidJourney(self.id)); }
-        if self.status == JourneyStatus::Arrived && (self.edge_index != self.edges.len() || self.arrived_tick.is_none()) { return Err(PopulationError::InvalidJourney(self.id)); }
+        if self.status == JourneyStatus::Arrived {
+            if self.edge_index != self.edges.len() || self.arrived_tick.is_none_or(|arrived| arrived < self.started_tick) { return Err(PopulationError::InvalidJourney(self.id)); }
+        } else if self.arrived_tick.is_some() {
+            return Err(PopulationError::InvalidJourney(self.id));
+        }
         Ok(())
     }
 }
@@ -207,6 +211,7 @@ impl TravelLedger {
         if self.journeys.contains_key(&journey.id) { return Err(PopulationError::DuplicateJourney(journey.id)); }
         if self.journeys.values().any(|existing| existing.owner == journey.owner && existing.status != JourneyStatus::Arrived) { return Err(PopulationError::OwnerAlreadyTravelling(journey.owner)); }
         if self.journeys.values().any(|existing| existing.owner == journey.owner && existing.status == JourneyStatus::Arrived && existing.arrived_tick.is_some_and(|at| at > journey.started_tick)) { return Err(PopulationError::JourneyTimeRegression(journey.owner)); }
+        if self.tick_results.keys().next_back().is_some_and(|last| journey.started_tick <= *last) { return Err(PopulationError::JourneyTimeRegression(journey.owner)); }
         self.journeys.insert(journey.id, journey);
         Ok(())
     }
@@ -216,6 +221,9 @@ impl TravelLedger {
             return if prior_budgets == &signature.0 && prior_closed_edges == &signature.1 { Ok(prior.clone()) } else { Err(PopulationError::ConflictingTravelReplay(tick)) };
         }
         if self.tick_results.keys().next_back().is_some_and(|last| tick <= *last) { return Err(PopulationError::TickRegression); }
+        if self.journeys.values().any(|journey| journey.status != JourneyStatus::Arrived && tick < journey.started_tick) {
+            return Err(PopulationError::JourneyNotStarted);
+        }
         let mut updates = Vec::new();
         for journey in self.journeys.values_mut().filter(|journey| journey.status != JourneyStatus::Arrived) {
             let Some(mut budget) = budgets.get(&journey.owner).copied() else { continue; };
@@ -383,7 +391,10 @@ impl HouseholdLedger {
         let mut postings = Vec::with_capacity(ids.len() * 2);
         for id in &ordered_ids {
             let item = self.obligations.get(id).ok_or(PopulationError::UnknownHouseholdObligation(*id))?;
-            if item.status == ObligationStatus::Settled { continue; }
+            if item.status == ObligationStatus::Settled {
+                if item.settlement != Some(transaction_id) { return Err(PopulationError::ConflictingHouseholdSettlement(*id)); }
+                continue;
+            }
             if tick < item.due_tick { return Err(PopulationError::HouseholdObligationNotDue(*id)); }
             let debtor = economy.account(item.debtor).ok_or(PopulationError::UnknownHouseholdAccount(item.debtor))?;
             let creditor = economy.account(item.creditor).ok_or(PopulationError::UnknownHouseholdAccount(item.creditor))?;
@@ -434,6 +445,7 @@ pub enum PopulationError {
     #[error("population tick exceeds the reserved population-event identifier range")] TickOutOfRange,
     #[error("household obligation {0} is invalid")] InvalidHouseholdObligation(u64),
     #[error("household obligation {0} already exists with different data")] ConflictingHouseholdObligation(u64),
+    #[error("household obligation {0} was settled under a different transaction")] ConflictingHouseholdSettlement(u64),
     #[error("unknown household obligation {0}")] UnknownHouseholdObligation(u64),
     #[error("household obligation {0} is not due")] HouseholdObligationNotDue(u64),
     #[error("household account {0:?} does not exist")] UnknownHouseholdAccount(AccountId),
@@ -458,6 +470,7 @@ pub enum PopulationError {
     #[error("NPC {0:?} already has an active journey")] OwnerAlreadyTravelling(NpcId),
     #[error("travel or presence tick must advance monotonically")] TickRegression,
     #[error("travel journey for NPC {0:?} regresses time")] JourneyTimeRegression(NpcId),
+    #[error("travel journey has not started at the requested tick")] JourneyNotStarted,
     #[error("travel tick replay conflicts at {0:?}")] ConflictingTravelReplay(SimInstant),
     #[error("presence tick replay conflicts at {0:?}")] ConflictingPresenceReplay(SimInstant),
     #[error("initial presence for NPC {0:?} is invalid")] InvalidInitialPresence(NpcId),
