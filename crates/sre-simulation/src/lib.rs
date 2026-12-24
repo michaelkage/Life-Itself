@@ -266,7 +266,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, RoutineOutcome, SocialInteraction, TrustDirection, TravelJourney};
+    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -464,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn routine_resolution_is_committed_with_population_tick_and_replayed_from_checkpoint() {
+    fn routine_windows_do_not_auto_dispatch_scheduled_actions() {
         let mut state = funded_state();
         state.population.npcs.insert(NpcId(7), NpcRecord {
             id: NpcId(7), household: HouseholdId(3), life_stage: LifeStage::Adult,
@@ -496,11 +496,10 @@ mod tests {
                 settlement_ids: &[], settlement_transaction: None, action_catalog: None,
             },
         ).unwrap();
-        assert_eq!(event.routine_executions.len(), 1);
-        assert_eq!(event.routine_executions[0].resolution.outcome, RoutineOutcome::Redirected);
+        assert!(event.routine_executions.is_empty());
         let checkpoint = runtime.checkpoint().unwrap();
         let restored = SimulationRuntime::restore(checkpoint).unwrap();
-        assert_eq!(restored.state().population.routine_executions.iter().count(), 1);
+        assert_eq!(restored.state().population.routine_executions.iter().count(), 0);
         assert_eq!(restored.journal().records().len(), 1);
     }
 
