@@ -128,9 +128,8 @@ pub fn event_order(tick: SimInstant, phase: u16, source: sre_core::EntityId, seq
 mod tests {
     use super::*;
     use sre_core::{EntityId, EventId};
-    use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, Posting, Side, TransactionId};
-    use sre_world::{PetCompanion, PetMode, PetEvent};
-    use sre_events::AppendOutcome;
+    use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
+    use sre_world::{PetCompanion, PetMode};
 
     fn money(amount: i64) -> Money {
         Money::new(amount, CurrencyCode::new("USD").unwrap()).unwrap()
@@ -159,7 +158,7 @@ mod tests {
         let result = runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
             let outcome = state.economy.deposit(
                 &state.config, TransactionId(100), AccountId(1), AccountId(2), money(250),
-            )?;
+            ).map_err(|_| "deposit failed")?;
             assert_eq!(outcome, ApplyOutcome::Applied);
             let transaction = state.economy.ledger.transaction(TransactionId(100)).unwrap().clone();
             events.push(EventRecord {
@@ -196,7 +195,7 @@ mod tests {
         let result = runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
             state.economy.deposit(
                 &state.config, TransactionId(200), AccountId(1), AccountId(2), money(500),
-            )?;
+            ).map_err(|_| "deposit failed")?;
             events.push(EventRecord {
                 id: EventId::new(200),
                 order: event_order(SimInstant::from_ticks(1), 10, EntityId::new(1), 0),
@@ -230,7 +229,7 @@ mod tests {
         runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
             state.economy.deposit(
                 &state.config, TransactionId(300), AccountId(1), AccountId(2), money(100),
-            )?;
+            ).map_err(|_| "deposit failed")?;
             let transaction = state.economy.ledger.transaction(TransactionId(300)).unwrap().clone();
             events.push(EventRecord {
                 id: EventId::new(300),
