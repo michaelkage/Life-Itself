@@ -19,11 +19,12 @@ pub use combat::{
     NpcThreatAssessment, VehicleAccessDecision, WeaponActionDecision,
 };
 pub use dispatch::{
-    DispatchEvent, DispatchJob, DispatchQueue, DispatchState, ServiceKind, ServiceRole,
+    DispatchEvent, DispatchJob, DispatchQueue, DispatchRequest, DispatchState, ServiceKind, ServiceRole,
 };
 pub use hospitality::{
-    Hotel, HotelBooking, HotelBookingState, HotelEvent, HotelRoom, MenuItem,
-    Restaurant, RestaurantEvent, RestaurantOrder, RestaurantOrderState, SleepRecovery, Table,
+    Hotel, HotelBooking, HotelBookingState, HotelEvent, HotelReservationRequest, HotelRoom,
+    MenuItem, Restaurant, RestaurantEvent, RestaurantOrder, RestaurantOrderRequest,
+    RestaurantOrderState, SleepRecovery, Table,
 };
 pub use interiors::{
     advance_submarine, board_vehicle, exit_vehicle, resolve_water_impact,
@@ -77,6 +78,17 @@ pub struct WorldState {
     pub combat_zones: std::collections::BTreeMap<u64, CombatZonePolicy>,
 }
 
+/// Tagged event envelope for the authoritative Phase 3 world event stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum WorldEvent {
+    Interior(InteriorEvent),
+    Submarine(SubmarineEvent),
+    Hotel(HotelEvent),
+    Restaurant(RestaurantEvent),
+    Dispatch(DispatchEvent),
+    NpcDisposition { actor_id: u64, disposition: CombatDisposition },
+}
+
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
@@ -103,15 +115,4 @@ mod snapshot_tests {
         let decoded: WorldState = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(decoded, state);
     }
-}
-
-/// Tagged event envelope for the authoritative Phase 3 world event stream.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum WorldEvent {
-    Interior(InteriorEvent),
-    Submarine(SubmarineEvent),
-    Hotel(HotelEvent),
-    Restaurant(RestaurantEvent),
-    Dispatch(DispatchEvent),
-    NpcDisposition { actor_id: u64, disposition: CombatDisposition },
 }

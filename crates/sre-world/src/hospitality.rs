@@ -13,6 +13,16 @@ pub struct HotelRoom {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HotelReservationRequest {
+    pub booking_id: u64,
+    pub guest_id: u64,
+    pub room_id: u64,
+    pub guest_count: u16,
+    pub arrival_tick: u64,
+    pub departure_tick: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum HotelBookingState {
     Reserved,
     CheckedIn,
@@ -65,13 +75,9 @@ impl Hotel {
     pub fn reserve(
         &mut self,
         config: &GameplayConfig,
-        booking_id: u64,
-        guest_id: u64,
-        room_id: u64,
-        guest_count: u16,
-        arrival_tick: u64,
-        departure_tick: u64,
+        request: HotelReservationRequest,
     ) -> Result<HotelEvent, WorldError> {
+        let HotelReservationRequest { booking_id, guest_id, room_id, guest_count, arrival_tick, departure_tick } = request;
         if !config.enable_hotel_lodging {
             return Err(WorldError::FeatureDisabled("hotel lodging"));
         }
@@ -179,6 +185,17 @@ pub struct Table {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RestaurantOrderRequest {
+    pub order_id: u64,
+    pub customer_id: u64,
+    pub table_id: u64,
+    pub item_id: u64,
+    pub quantity: u16,
+    pub party_size: u16,
+    pub tick: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum RestaurantOrderState {
     Placed,
     Accepted,
@@ -246,14 +263,9 @@ impl Restaurant {
     pub fn place_order(
         &mut self,
         config: &GameplayConfig,
-        order_id: u64,
-        customer_id: u64,
-        table_id: u64,
-        item_id: u64,
-        quantity: u16,
-        party_size: u16,
-        tick: u64,
+        request: RestaurantOrderRequest,
     ) -> Result<RestaurantEvent, WorldError> {
+        let RestaurantOrderRequest { order_id, customer_id, table_id, item_id, quantity, party_size, tick } = request;
         if !config.enable_restaurant_interiors {
             return Err(WorldError::FeatureDisabled("restaurant interiors"));
         }
@@ -333,14 +345,14 @@ mod tests {
         let config = GameplayConfig::default();
         let mut hotel = Hotel::default();
         hotel.add_room(HotelRoom { id: 1, nightly_rate_minor: 10_000, capacity: 2, accessible: true }).unwrap();
-        hotel.reserve(&config, 10, 7, 1, 2, 100, 200).unwrap();
-        assert_eq!(hotel.reserve(&config, 11, 8, 1, 1, 150, 250), Err(WorldError::Occupied(1)));
-        assert_eq!(hotel.reserve(&config, 12, 8, 1, 3, 150, 250), Err(WorldError::CapacityExceeded));
+        hotel.reserve(&config, HotelReservationRequest { booking_id: 10, guest_id: 7, room_id: 1, guest_count: 2, arrival_tick: 100, departure_tick: 200 }).unwrap();
+        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 11, guest_id: 8, room_id: 1, guest_count: 1, arrival_tick: 150, departure_tick: 250 }), Err(WorldError::Occupied(1)));
+        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 12, guest_id: 8, room_id: 1, guest_count: 3, arrival_tick: 150, departure_tick: 250 }), Err(WorldError::CapacityExceeded));
         hotel.check_in(10, 100).unwrap();
         let rest = hotel.rest(&config, 10, 4, 900).unwrap();
         assert_eq!(rest.fatigue_after_permille, 400);
         hotel.check_out(10).unwrap();
-        hotel.reserve(&config, 11, 8, 1, 1, 200, 250).unwrap();
+        hotel.reserve(&config, HotelReservationRequest { booking_id: 11, guest_id: 8, room_id: 1, guest_count: 1, arrival_tick: 200, departure_tick: 250 }).unwrap();
     }
 
     #[test]
@@ -351,16 +363,16 @@ mod tests {
             id: 1, name: "Soup".into(), price_minor: 1500, preparation_ticks: 5, available: true,
         }).unwrap();
         restaurant.add_table(Table { id: 2, seats: 4 }).unwrap();
-        assert_eq!(restaurant.place_order(&config, 3, 8, 2, 1, 2, 3, 10).unwrap(),
+        assert_eq!(restaurant.place_order(&config, RestaurantOrderRequest { order_id: 3, customer_id: 8, table_id: 2, item_id: 1, quantity: 2, party_size: 3, tick: 10 }).unwrap(),
             RestaurantEvent::OrderPlaced { order_id: 3, customer_id: 8, total_minor: 3000 });
-        assert_eq!(restaurant.place_order(&config, 5, 8, 2, 1, 1, 5, 10), Err(WorldError::CapacityExceeded));
+        assert_eq!(restaurant.place_order(&config, RestaurantOrderRequest { order_id: 5, customer_id: 8, table_id: 2, item_id: 1, quantity: 1, party_size: 5, tick: 10 }), Err(WorldError::CapacityExceeded));
         restaurant.advance_order(3, RestaurantOrderState::Accepted, 11).unwrap();
         assert_eq!(restaurant.advance_order(3, RestaurantOrderState::Preparing, 12).unwrap(),
             RestaurantEvent::PreparationStarted { order_id: 3, ready_tick: 17 });
         assert_eq!(restaurant.advance_order(3, RestaurantOrderState::Served, 16), Err(WorldError::InvalidTransition));
         restaurant.advance_order(3, RestaurantOrderState::Served, 17).unwrap();
         restaurant.advance_order(3, RestaurantOrderState::Completed, 18).unwrap();
-        assert_eq!(restaurant.place_order(&config, 4, 9, 2, 1, 1, 1, 20).unwrap(),
+        assert_eq!(restaurant.place_order(&config, RestaurantOrderRequest { order_id: 4, customer_id: 9, table_id: 2, item_id: 1, quantity: 1, party_size: 1, tick: 20 }).unwrap(),
             RestaurantEvent::OrderPlaced { order_id: 4, customer_id: 9, total_minor: 1500 });
     }
 
@@ -369,14 +381,14 @@ mod tests {
         let config = GameplayConfig { enable_hotel_lodging: false, ..GameplayConfig::default() };
         let mut hotel = Hotel::default();
         hotel.add_room(HotelRoom { id: 1, nightly_rate_minor: 10_000, capacity: 1, accessible: false }).unwrap();
-        assert_eq!(hotel.reserve(&config, 1, 2, 1, 1, 0, 10), Err(WorldError::FeatureDisabled("hotel lodging")));
+        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 1, guest_id: 2, room_id: 1, guest_count: 1, arrival_tick: 0, departure_tick: 10 }), Err(WorldError::FeatureDisabled("hotel lodging")));
     }
 
     #[test]
     fn disabled_restaurant_feature_blocks_orders() {
         let config = GameplayConfig { enable_restaurant_interiors: false, ..GameplayConfig::default() };
         let mut restaurant = Restaurant::default();
-        assert_eq!(restaurant.place_order(&config, 1, 2, 3, 4, 1, 1, 0),
+        assert_eq!(restaurant.place_order(&config, RestaurantOrderRequest { order_id: 1, customer_id: 2, table_id: 3, item_id: 4, quantity: 1, party_size: 1, tick: 0 }),
             Err(WorldError::FeatureDisabled("restaurant interiors")));
     }
 }

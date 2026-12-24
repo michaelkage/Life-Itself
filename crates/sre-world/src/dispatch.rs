@@ -42,6 +42,16 @@ pub enum DispatchState {
     Cancelled,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DispatchRequest {
+    pub job_id: u64,
+    pub kind: ServiceKind,
+    pub incident_id: u64,
+    pub location_id: u64,
+    pub severity: u16,
+    pub tick: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DispatchJob {
     pub id: u64,
@@ -78,13 +88,9 @@ impl DispatchQueue {
     pub fn create(
         &mut self,
         config: &GameplayConfig,
-        job_id: u64,
-        kind: ServiceKind,
-        incident_id: u64,
-        location_id: u64,
-        severity: u16,
-        tick: u64,
+        request: DispatchRequest,
     ) -> Result<DispatchEvent, WorldError> {
+        let DispatchRequest { job_id, kind, incident_id, location_id, severity, tick } = request;
         if !config.enable_service_jobs || !config.enable_emergency_dispatch {
             return Err(WorldError::FeatureDisabled("emergency service jobs"));
         }
@@ -158,7 +164,7 @@ mod tests {
     fn emergency_dispatch_enforces_role_and_state_transitions() {
         let config = GameplayConfig::default();
         let mut queue = DispatchQueue::default();
-        queue.create(&config, 1, ServiceKind::Medical, 99, 7, 800, 10).unwrap();
+        queue.create(&config, DispatchRequest { job_id: 1, kind: ServiceKind::Medical, incident_id: 99, location_id: 7, severity: 800, tick: 10 }).unwrap();
         assert_eq!(queue.assign(1, 5, ServiceRole::Firefighter, 11), Err(WorldError::InvalidTransition));
         queue.assign(1, 5, ServiceRole::MedicalResponder, 12).unwrap();
         queue.advance(1, DispatchState::EnRoute, 13).unwrap();
@@ -172,7 +178,7 @@ mod tests {
     fn dispatch_feature_gates_are_enforced() {
         let config = GameplayConfig { enable_emergency_dispatch: false, ..GameplayConfig::default() };
         let mut queue = DispatchQueue::default();
-        assert_eq!(queue.create(&config, 1, ServiceKind::Police, 2, 3, 500, 0),
+        assert_eq!(queue.create(&config, DispatchRequest { job_id: 1, kind: ServiceKind::Police, incident_id: 2, location_id: 3, severity: 500, tick: 0 }),
             Err(WorldError::FeatureDisabled("emergency service jobs")));
     }
 }
