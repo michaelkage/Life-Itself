@@ -267,7 +267,7 @@ impl RoutinePlanBook {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoutineExecutionLedger { records: BTreeMap<u64, RoutineExecution> }
 impl RoutineExecutionLedger {
-    pub fn get(&self, id: u64) -> Option<&RoutineExecution> { self.records.get(&id) }
+    pub fn get(&self, id: RoutineExecutionId) -> Option<&RoutineExecution> { self.records.get(&id) }
     pub fn iter(&self) -> impl Iterator<Item = &RoutineExecution> { self.records.values() }
     pub fn execute(
         &mut self, tick: SimInstant, minute: u16, definition: &RoutineDefinition,
@@ -281,7 +281,7 @@ impl RoutineExecutionLedger {
         relevant.sort_by_key(|item| item.id);
         for item in &relevant { item.validate()?; }
         if relevant.windows(2).any(|pair| pair[0].id == pair[1].id) { return Err(PopulationError::DuplicateRoutineDisruption); }
-        let execution_id = definition.id.rotate_left(17) ^ tick.ticks();
+        let execution_id = RoutineExecutionId { routine_id: definition.id, tick };
         let prior_signature = relevant.clone();
         if let Some(existing) = self.records.get(&execution_id) {
             return if existing.tick == tick && existing.minute_of_day == minute
@@ -616,6 +616,22 @@ impl PopulationState {
         self.schedule_history.insert(tick, schedule.clone());
         Ok(schedule)
     }
+    pub fn execute_routines(
+        &mut self, tick: SimInstant, minute: u16, owners: &BTreeSet<NpcId>,
+        disruptions: &[RoutineDisruption], outcome_samples: &BTreeMap<u64, u16>,
+    ) -> Result<Vec<RoutineExecution>, PopulationError> {
+        if minute >= 1_440 { return Err(PopulationError::InvalidRoutineSample); }
+        if owners.iter().any(|owner| !self.roster().contains(owner)) { return Err(PopulationError::RosterMismatch); }
+        let due: Vec<_> = self.routine_plans.iter()
+            .filter(|item| owners.contains(&item.owner) && item.start_minute <= minute && minute < item.end_minute)
+            .cloned().collect();
+        let mut output = Vec::with_capacity(due.len());
+        for definition in due {
+            let sample = outcome_samples.get(&definition.id).copied().ok_or(PopulationError::MissingRoutineSample(definition.id))?;
+            output.push(self.routine_executions.execute(tick, minute, &definition, disruptions, sample)?);
+        }
+        Ok(output)
+    }
     pub fn advance_travel_and_presence(&mut self, tick: SimInstant, budgets: &BTreeMap<NpcId, u64>, closed_edges: &BTreeSet<RouteEdgeId>) -> Result<(Vec<TravelAdvance>, Vec<NpcPresence>), PopulationError> {
         // This mutates only the caller's staged population image. The simulation
         // composition root supplies the enclosing atomic tick/rollback boundary.
@@ -652,8 +668,8 @@ pub enum PopulationError {
     #[error("routine {0} already exists")] DuplicateRoutine(u64),
     #[error("routine disruption {0} is invalid")] InvalidRoutineDisruption(u64),
     #[error("routine disruption IDs must be unique")] DuplicateRoutineDisruption,
-    #[error("routine outcome sample or minute is invalid")] InvalidRoutineSample,
-    #[error("routine execution {0} was replayed with different inputs")] ConflictingRoutineReplay(u64),
+    #[error("routine outcome sample or minute is invalid")] InvalidRoutineSample,\n    #[error("routine {0} has no supplied deterministic outcome sample")] MissingRoutineSample(u64),
+    #[error("routine execution {0:?} was replayed with different inputs")] ConflictingRoutineReplay(RoutineExecutionId),
     #[error("routine blocks overlap for NPC {0:?}")] OverlappingRoutine(NpcId),
     #[error("journey {0} is invalid")] InvalidJourney(u64),
     #[error("journey {0} already exists")] DuplicateJourney(u64),
