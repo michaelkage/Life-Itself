@@ -306,7 +306,8 @@ impl LodCadence {
 pub struct PopulationSchedule { pub tick: SimInstant, pub tiers: BTreeMap<NpcId, PopulationTier>, pub subsystem_batches: BTreeMap<PopulationSubsystem, Vec<NpcId>> }
 impl PopulationSchedule {
     pub fn build(tick: SimInstant, roster: &BTreeSet<NpcId>, tiers: &BTreeMap<NpcId, PopulationTier>, cadence: &LodCadence) -> Result<Self, PopulationError> {
-        if roster != &tiers.keys().copied().collect() { return Err(PopulationError::RosterMismatch); }
+        let tier_roster: BTreeSet<_> = tiers.keys().copied().collect();
+        if roster != &tier_roster { return Err(PopulationError::RosterMismatch); }
         let mut batches = BTreeMap::new();
         for subsystem in [PopulationSubsystem::Decisions, PopulationSubsystem::Actions, PopulationSubsystem::Economy, PopulationSubsystem::EventMemory, PopulationSubsystem::Social, PopulationSubsystem::Routines, PopulationSubsystem::Travel, PopulationSubsystem::Presence] {
             let owners = tiers.iter().filter_map(|(owner, tier)| cadence.due(*tier, subsystem, tick).then_some(*owner)).collect();
@@ -340,6 +341,7 @@ impl PopulationState {
 
 #[derive(Debug, Error, Clone, Eq, PartialEq)]
 pub enum PopulationError {
+    #[error("population tick exceeds the reserved population-event identifier range")] TickOutOfRange,
     #[error("goal category must not be empty")] EmptyGoalCategory,
     #[error("goal progress and confidence must be in [0, 1000]")] InvalidGoalScale,
     #[error("goal deadline precedes creation")] DeadlineBeforeCreation,
