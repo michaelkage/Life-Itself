@@ -1,0 +1,11 @@
+[package]
+name = "sre-economy"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+sre-config = { path = "../sre-config" }
