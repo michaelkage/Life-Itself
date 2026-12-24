@@ -159,8 +159,9 @@ mod tests {
     fn economy_and_pet_updates_commit_as_one_tick() {
         let mut runtime = SimulationRuntime::new(funded_state(), SimInstant::ZERO);
         let result = runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
+            let config = state.config().clone();
             let outcome = state.economy.deposit(
-                state.config(), TransactionId(100), AccountId(1), AccountId(2), money(250),
+                &config, TransactionId(100), AccountId(1), AccountId(2), money(250),
             ).map_err(|_| "deposit failed")?;
             assert_eq!(outcome, ApplyOutcome::Applied);
             let transaction = state.economy.ledger.transaction(TransactionId(100)).unwrap().clone();
@@ -171,7 +172,7 @@ mod tests {
             });
 
             let pet_event = state.world.pets.get_mut(&7).unwrap()
-                .advance(state.config(), 1)
+                .advance(&config, 1)
                 .map_err(|_| "pet update failed")?;
             events.push(EventRecord {
                 id: EventId::new(101),
@@ -261,6 +262,7 @@ mod tests {
             let mut runtime = SimulationRuntime::new(funded_state(), SimInstant::ZERO);
             for tick in 1..=5 {
                 runtime.execute_tick(SimInstant::from_ticks(tick), |state, events| {
+                    let config = state.config().clone();
                     let pet_event = state.world.pets.get_mut(&7).unwrap()
                         .advance(&state.config, tick)
                         .map_err(|_| "pet error")?;
