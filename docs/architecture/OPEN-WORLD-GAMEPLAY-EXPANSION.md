@@ -34,7 +34,17 @@ Implemented in the Rust gameplay layer: first-person camera-mode selection; norm
 
 ### Phase 2 — Economy and UI
 
-Introduce transactional player wallet/bank ledgers, property and business ownership, timed business settlement, vehicle purchase orders, market instruments, and browser-facing read models. Purchases and deposits must be idempotent and journaled; garage/marina/hangar delivery is a world-spawn request, not a UI-side shortcut.
+The initial engine-independent economy slice is implemented in `sre-economy`:
+
+- Integer minor-unit money and validated three-letter currency codes.
+- Balanced, atomic double-entry ledger postings with overdraft constraints, transaction-ID idempotency, conflict detection, and overflow checks.
+- Feature-gated mobile wallet deposits and property purchases with ownership records.
+- Business income settlement that catches up elapsed periods in one transaction.
+- Vehicle dealership purchases that create explicit garage/marina/hangar delivery orders; they do not spawn entities from UI code.
+- Stock trades with cash/holding updates and deterministic, per-instrument epoch-ordered price movements.
+- A feature-gated, read-only browser catalog projection for available properties, vehicles, and market instruments.
+
+This is the deterministic domain layer, not a payment processor, real-world exchange connection, browser renderer, or world-spawn implementation. Durable journal integration, engine/UI adapters, delivery fulfillment, richer market supply/demand models, and cross-tick transaction orchestration remain follow-on work.
 
 ### Phase 3 — World and AI
 
