@@ -1,6 +1,6 @@
 # Life Itself
 
-**Life Itself** is a persistent, systemic open-world life simulation. **Simulated Reality Engine (SRE)** is its engine and technical code name. People remember, forget, talk, form reputations, experience trauma, navigate justice, make deals, and affect the lives around them. Everyday life—not just crime—is central to the simulation.
+**Life Itself** is a persistent, systemic open-world life simulation. **Simulated Reality Engine (SRE)** is its engine and technical code name. People remember, forget, talk, form reputations, experience trauma, navigate justice, make deals, and affect the lives around them. Everyday life—not just crime—is central to the simulation. NPCs must be observable as they live: following an NPC reads their real activity, presence, route, and event history rather than a scripted camera-side imitation.
 
 ## Project status
 
@@ -77,7 +77,7 @@ The browser contracts are defined in `src/types/domain-contracts.ts`. The API ad
 ## Key systems
 
 - **Atomic world ticks:** travel, physical presence, confirmed encounters, and social processing execute in an ordered transaction with rollback and replay protection. See [the world tick pipeline](docs/WORLD-TICK-PIPELINE.md).
-- **Population execution:** deterministic LOD scheduling, subsystem budgets, checkpoint participants, rollback, and action-linked household/economic effects. See [the population execution loop](docs/POPULATION-EXECUTION-LOOP.md).
+- **Population execution:** deterministic LOD scheduling, subsystem budgets, checkpoint participants, rollback, and action-linked household/economic effects. Live NPC activity evidence, follow snapshots, and purpose-checked travel are documented in [live NPC simulation and following](docs/architecture/LIVE-NPC-SIMULATION-AND-FOLLOWING.md); the [population execution loop](docs/POPULATION-EXECUTION-LOOP.md) remains the broader reference contract.
 - **Spatial and traffic simulation:** deterministic spatial indexing, perception, lane capacity, intersection conflict zones, collision avoidance, route planning, lease renewal, and occupancy-preserving deadlock proposals. See [durable traffic recovery](docs/DURABLE-TRAFFIC-RECOVERY.md).
 - **Information provenance:** claims retain source lineage through NPC-to-NPC relays; repeated retellings do not become independent evidence. Belief revisions and moral decision records retain their evidence context. See [information provenance](docs/INFORMATION-PROVENANCE.md).
 - **Campaign continuity:** immutable archived timelines, ghost influence, and cross-life campaign knowledge. See [campaign life continuity](docs/CROSS-LIFE-CAMPAIGN-KNOWLEDGE.md).
