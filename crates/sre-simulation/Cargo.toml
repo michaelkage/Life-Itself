@@ -16,6 +16,7 @@ sre-runtime = { path = "../sre-runtime" }
 sre-persistence = { path = "../sre-persistence" }
 sre-economy = { path = "../sre-economy" }
 sre-world = { path = "../sre-world" }
+sre-population = { path = "../sre-population" }
 
 [dev-dependencies]
 postcard.workspace = true
