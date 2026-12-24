@@ -5,7 +5,7 @@
 //! constraints have been checked.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use thiserror::Error;
 use sre_config::GameplayConfig;
 
@@ -215,7 +215,7 @@ pub struct Economy {
     vehicle_offers: BTreeMap<AssetId, VehicleOffer>,
     vehicle_orders: BTreeMap<TransactionId, VehicleOrder>,
     holdings: BTreeMap<u64, BTreeMap<AssetId, u64>>,
-    completed_actions: BTreeSet<TransactionId>,
+    completed_trades: BTreeMap<TransactionId, (u64, AssetId, u64, bool)>,
     market_updates: BTreeMap<TransactionId, (AssetId, u64, i32)>,
     market_epoch_by_instrument: BTreeMap<AssetId, u64>,
 }
@@ -389,7 +389,11 @@ impl Economy {
     ) -> Result<ApplyOutcome, EconomyError> {
         if !config.enable_stock_market { return Err(EconomyError::FeatureDisabled("stock market")); }
         if units == 0 { return Err(EconomyError::InvalidUnitCount); }
-        if self.completed_actions.contains(&id) { return Ok(ApplyOutcome::Duplicate); }
+        let command = (trader, instrument_id, units, buy);
+        if let Some(existing) = self.completed_trades.get(&id) {
+            return if *existing == command { Ok(ApplyOutcome::Duplicate) }
+            else { Err(EconomyError::ConflictingTransaction(id)) };
+        }
         let instrument = self.instruments.get(&instrument_id).ok_or(EconomyError::UnknownAsset(instrument_id))?.clone();
         let total = i128::from(instrument.price.minor_units).checked_mul(i128::from(units))
             .ok_or(EconomyError::ArithmeticOverflow)?;
@@ -416,7 +420,7 @@ impl Economy {
         let holding = owner_holdings.entry(instrument_id).or_default();
         if buy { *holding = holding.checked_add(units).ok_or(EconomyError::ArithmeticOverflow)?; }
         else { *holding -= units; }
-        self.completed_actions.insert(id);
+        self.completed_trades.insert(id, command);
         Ok(outcome)
     }
 
