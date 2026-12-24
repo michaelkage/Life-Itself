@@ -1,19 +1,17 @@
 # Rust re-architecture
 
-This workspace is the foundation for migrating the simulation engine to Rust.
-The existing Python and C++ implementations remain the behavioural references
-until subsystem parity is demonstrated with deterministic fixtures.
+This workspace is the foundation for migrating the simulation engine to Rust. Existing Python and C++ implementations remain behavioural references until subsystem parity is demonstrated with deterministic fixtures.
 
 ## Workspace boundaries
 
 - **sre-core** — stable identifiers, logical time, deterministic random streams.
-- **sre-domain** — engine-independent domain records and canonical event ordering.
+- **sre-domain** — entity records and canonical event ordering.
 - **sre-runtime** — tick staging and transaction lifecycle contracts.
 - **sre-persistence** — versioned snapshot envelope primitives.
-- **sre-benchmarks** — Criterion baselines for low-level deterministic primitives.
-- **sre-gameplay** — engine-independent player controls, combat loadout, camera, and vehicle intent.
-- **sre-economy** — balanced ledger, property/business/market transactions, and dealership orders.
-- **sre-world** — vehicle interiors, submarine survival, lodging, restaurant service, emergency dispatch, and NPC combat policy.
+- **sre-benchmarks** — Criterion baselines.
+- **sre-gameplay** — player controls, loadout/camera/vehicle intent, and skateboard controls/trick scoring.
+- **sre-economy** — ledger, property/business/market transactions, and dealership orders.
+- **sre-world** — interiors, submarine survival, hospitality, dispatch, NPC combat, director mode, mission replay/medals, pet companions, equipment presentation, and venue sessions.
 
 ## Invariants
 
@@ -25,15 +23,6 @@ until subsystem parity is demonstrated with deterministic fixtures.
 
 ## Validation
 
-Run:
+Run `cargo fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo bench -p sre-benchmarks`.
 
-```sh
-cargo fmt --all -- --check
-cargo test --workspace
-cargo bench -p sre-benchmarks
-```
-
-This initial foundation is not a claim of behavioural parity. Parity fixtures,
-whole-world transaction rollback, durable replay orchestration, and concrete
-engine adapters remain migration gates. Phase 3 world-domain state is serializable
-and emits typed events; engine presentation and physics bindings are separate.
+This is not a claim of behavioural parity or a completed engine port. Parity fixtures, whole-world transaction rollback, durable replay orchestration, concrete engine adapters, content/UI, and integration with the existing C++/Python runtime remain migration gates.
