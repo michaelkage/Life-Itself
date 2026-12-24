@@ -66,3 +66,31 @@ pub trait EmergencyDispatchAdapter {
 
     fn publish_dispatch_event(&mut self, event: DispatchEvent) -> Result<(), Self::Error>;
 }
+
+
+/// Projects committed sandbox-domain state into engine-side presentation and AI systems.
+/// Implementations must be invoked only after the host tick transaction commits.
+pub trait SandboxPresentationAdapter {
+    type Error;
+
+    fn apply_director_state(
+        &mut self,
+        state: &crate::DirectorModeState,
+    ) -> Result<(), Self::Error>;
+
+    fn apply_pet_state(
+        &mut self,
+        pet: &crate::PetCompanion,
+    ) -> Result<(), Self::Error>;
+
+    fn apply_equipment_presentation(
+        &mut self,
+        actor_id: u64,
+        presentation: crate::EquipmentPresentation,
+    ) -> Result<(), Self::Error>;
+
+    fn publish_venue_event(
+        &mut self,
+        event: crate::VenueEvent,
+    ) -> Result<(), Self::Error>;
+}
