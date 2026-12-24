@@ -197,7 +197,7 @@ mod tests {
         let before = runtime.state().clone();
         let result = runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
             state.economy.deposit(
-                &state.config, TransactionId(200), AccountId(1), AccountId(2), money(500),
+                state.config(), TransactionId(200), AccountId(1), AccountId(2), money(500),
             ).map_err(|_| "deposit failed")?;
             events.push(EventRecord {
                 id: EventId::new(200),
@@ -207,7 +207,7 @@ mod tests {
                 ),
             });
             let pet_event = state.world.pets.get_mut(&7).unwrap()
-                .advance(&state.config, 1)
+                .advance(state.config(), 1)
                 .map_err(|_| "pet failure")?;
             events.push(EventRecord {
                 id: EventId::new(201),
