@@ -302,3 +302,84 @@ pub enum SandboxError {
     #[error("simulation time regressed")] TimeRegression,
     #[error("numeric overflow")] Overflow,
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn director_commands_require_feature_activation_and_authorization() {
+        let config = GameplayConfig::default();
+        let mut state = DirectorModeState::default();
+        assert_eq!(state.apply(&config, DirectorCommand::SetWantedLevel { level: 2 }, true),
+            Err(SandboxError::DirectorInactive));
+        state.set_active(&config, true).unwrap();
+        assert_eq!(state.apply(&config, DirectorCommand::SetWantedLevel { level: 2 }, false),
+            Err(SandboxError::PermissionDenied));
+        let event = state.apply(&config, DirectorCommand::SetTimeOfDay { minute_of_day: 1380 }, true).unwrap();
+        assert_eq!(state.minute_of_day, 1380);
+        assert_eq!(event, DirectorEvent::CommandApplied { revision: 2,
+            command: DirectorCommand::SetTimeOfDay { minute_of_day: 1380 } });
+        assert_eq!(state.apply(&config, DirectorCommand::SetTimeOfDay { minute_of_day: 1440 }, true),
+            Err(SandboxError::InvalidValue));
+    }
+
+    #[test]
+    fn mission_medals_require_mandatory_objectives_and_reject_duplicate_evidence() {
+        let config = GameplayConfig::default();
+        let definition = MissionDefinition { mission_id: 9, revision: 1,
+            objectives: vec![
+                MissionObjective { objective_id: 1, required: true, score_value: 100 },
+                MissionObjective { objective_id: 2, required: false, score_value: 200 },
+            ], bronze_score: 100, silver_score: 200, gold_score: 250, platinum_score: 300 };
+        let mut catalog = MissionReplayCatalog::default();
+        catalog.register(&config, definition).unwrap();
+        let incomplete = catalog.record(&config, 9, &[ObjectiveEvidence { objective_id: 2, completed: true }], true).unwrap();
+        assert!(!incomplete.completed);
+        assert_eq!(incomplete.medal, Medal::None);
+        let complete = catalog.record(&config, 9, &[
+            ObjectiveEvidence { objective_id: 1, completed: true },
+            ObjectiveEvidence { objective_id: 2, completed: true },
+        ], true).unwrap();
+        assert_eq!(complete.medal, Medal::Platinum);
+        assert_eq!(catalog.record(&config, 9, &[
+            ObjectiveEvidence { objective_id: 1, completed: true },
+            ObjectiveEvidence { objective_id: 1, completed: true },
+        ], true), Err(SandboxError::DuplicateEvidence));
+    }
+
+    #[test]
+    fn pet_needs_advance_only_forward_in_simulation_time() {
+        let config = GameplayConfig::default();
+        let mut pet = PetCompanion { pet_id: 1, owner_id: 2, mode: PetMode::Following,
+            hunger_permille: 100, energy_permille: 100, last_advanced_tick: 10 };
+        let event = pet.advance(&config, 30).unwrap();
+        assert_eq!(pet.hunger_permille, 80);
+        assert_eq!(pet.energy_permille, 90);
+        assert!(matches!(event, PetEvent::NeedsAdvanced { tick: 30, .. }));
+        assert_eq!(pet.advance(&config, 29), Err(SandboxError::TimeRegression));
+    }
+
+    #[test]
+    fn venue_sessions_finish_once_and_preserve_logical_time() {
+        let config = GameplayConfig::default();
+        let mut session = VenueActivitySession::start(&config, 1, 2, 3, 4, 100).unwrap();
+        assert_eq!(session.finish(99, false), Err(SandboxError::TimeRegression));
+        assert!(matches!(session.finish(120, false),
+            Ok(VenueEvent::Finished { state: VenueActivityState::Completed, .. })));
+        assert_eq!(session.finish(121, false), Err(SandboxError::InvalidTransition));
+    }
+
+    #[test]
+    fn equipment_sync_removes_disabled_slots_without_mutating_unrelated_state() {
+        let config = GameplayConfig { enable_visible_holsters: false, enable_hand_accessories: false,
+            ..GameplayConfig::default() };
+        let mut presentation = EquipmentPresentation { visible_holsters: true,
+            left_holster_weapon: Some(7), right_holster_weapon: Some(8),
+            left_hand_accessory: Some(HandAccessoryKind::Gloves),
+            right_hand_accessory: Some(HandAccessoryKind::Watch) };
+        presentation.synchronize(&config);
+        assert_eq!(presentation, EquipmentPresentation::default());
+    }
+}
