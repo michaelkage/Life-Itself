@@ -203,6 +203,9 @@ impl PetCompanion {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum HandAccessoryKind { Gloves, Watch, Bracelet, Ring }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum HolsterSide { Left, Right }
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EquipmentPresentation {
     pub visible_holsters: bool,
@@ -213,6 +216,40 @@ pub struct EquipmentPresentation {
 }
 
 impl EquipmentPresentation {
+    pub fn set_holster(
+        &mut self,
+        config: &GameplayConfig,
+        side: HolsterSide,
+        weapon_id: Option<u64>,
+    ) -> Result<EquipmentEvent, SandboxError> {
+        if !config.enable_visible_holsters {
+            return Err(SandboxError::FeatureDisabled("visible_holsters"));
+        }
+        if weapon_id == Some(0) { return Err(SandboxError::InvalidValue); }
+        match side {
+            HolsterSide::Left => self.left_holster_weapon = weapon_id,
+            HolsterSide::Right => self.right_holster_weapon = weapon_id,
+        }
+        self.visible_holsters = true;
+        Ok(EquipmentEvent::HolsterChanged { side, weapon_id })
+    }
+
+    pub fn set_hand_accessory(
+        &mut self,
+        config: &GameplayConfig,
+        side: HolsterSide,
+        accessory: Option<HandAccessoryKind>,
+    ) -> Result<EquipmentEvent, SandboxError> {
+        if !config.enable_hand_accessories {
+            return Err(SandboxError::FeatureDisabled("hand_accessories"));
+        }
+        match side {
+            HolsterSide::Left => self.left_hand_accessory = accessory,
+            HolsterSide::Right => self.right_hand_accessory = accessory,
+        }
+        Ok(EquipmentEvent::AccessoryChanged { side, accessory })
+    }
+
     pub fn synchronize(&mut self, config: &GameplayConfig) {
         self.visible_holsters = config.enable_visible_holsters;
         if !config.enable_hand_accessories {
@@ -262,6 +299,11 @@ impl VenueActivitySession {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum EquipmentEvent {
+    HolsterChanged { side: HolsterSide, weapon_id: Option<u64> },
+    AccessoryChanged { side: HolsterSide, accessory: Option<HandAccessoryKind> },
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum DirectorEvent { CommandApplied { revision: u64, command: DirectorCommand } }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum PetEvent {
@@ -277,6 +319,7 @@ pub enum SandboxEvent {
     MissionRecorded(MissionResult),
     Pet(PetEvent),
     Venue(VenueEvent),
+    Equipment(EquipmentEvent),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
