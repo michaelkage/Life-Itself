@@ -36,6 +36,12 @@ Each NPC has a Full, Standard, Background or Dormant tier. Cadence is independen
 
 Household obligations are explicit records with a debtor, creditor, integer minor-unit amount, due tick and household identity. A due batch is canonicalized by obligation ID and posted as one balanced transaction through the existing economy ledger. The ledger validates the entire posting batch before balances change; obligation statuses change only after the posting succeeds. Wages, prices, consumption and bills are never inferred from action names.
 
+### Social trust
+
+Social interaction evidence is explicit and observer-specific: each record identifies observer, target, direction, strength in permille, observed tick, and context. Trust begins at a neutral 500/1000 prior unless an explicit prior is configured. Interactions are applied in canonical (observed_tick, interaction_id) order using fixed-point movement toward 0 or 1000. Historical reads replay only evidence at or before the requested tick; later events do not rewrite earlier trust. Duplicate IDs are idempotent only for identical content; conflicting reuse is rejected.
+
+The population tick applies an interaction only when both participants are in that tick's social LOD batch. Evidence not yet eligible remains the caller's responsibility to submit again on a later due tick; no unbounded implicit queue is created. Future-dated interactions and interactions referencing absent NPCs are rejected.
+
 ### Routine resolution and execution history
 
 The routine execution slice is separate from the minimal schedule index so existing schedule consumers remain stable. A routine definition carries intended activity/location, priority, flexibility, and optional fallback. Disruptions are explicit, owner-scoped, time-windowed inputs with fixed-point severity, delay, and optional redirection. The world driver supplies one deterministic outcome sample per due routine; the population layer never draws randomness or invents disruption facts.
@@ -44,7 +50,7 @@ Resolution applies the first matching disruption in stable disruption-ID order. 
 
 ## Whole-tick composition
 
-`SimulationRuntime::execute_population_tick` computes the LOD schedule, evaluates due NPC goals, advances travel, synchronizes presence, and appends one typed population event inside `AtomicTickRuntime`. `execute_population_tick_with_routines` additionally resolves due routine blocks against explicit disruptions and caller-supplied fixed-point outcome samples; the resulting execution history is included in the same population snapshot and event. `execute_population_tick_with_households` additionally settles an explicitly selected due-obligation batch through the same economy state. A late failure discards population state, economy balances, obligation statuses and event output together. The population state is included in the versioned simulation checkpoint.
+`SimulationRuntime::execute_population_tick` computes the LOD schedule, evaluates due NPC goals, advances travel, synchronizes presence, and appends one typed population event inside `AtomicTickRuntime`. `execute_population_tick_with_routines` additionally applies social trust evidence for due participant pairs and resolves due routine blocks against explicit disruptions and caller-supplied fixed-point outcome samples; resulting histories are included in the same population snapshot and event. `execute_population_tick_with_households` additionally settles an explicitly selected due-obligation batch through the same economy state. A late failure discards population state, economy balances, obligation statuses and event output together. The population state is included in the versioned simulation checkpoint.
 
 Population tick events use the reserved high-bit event-ID namespace; population tick values must remain below `2^63`. The host should treat this namespace as reserved for the population composition event.
 
