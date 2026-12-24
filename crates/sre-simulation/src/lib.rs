@@ -15,7 +15,7 @@ use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{GoalEvaluation, LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance};
+use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -59,6 +59,7 @@ pub struct PopulationTickEvent {
     pub household_transaction: Option<TransactionId>,
     pub routine_executions: Vec<RoutineExecution>,
     pub social_trust_updates: Vec<SocialTrustState>,
+    pub action_events: Vec<ActionEvent>,
 }
 
 pub struct PopulationTickOptions<'a> {
@@ -68,11 +69,12 @@ pub struct PopulationTickOptions<'a> {
     pub social_interactions: &'a [SocialInteraction],
     pub settlement_ids: &'a [u64],
     pub settlement_transaction: Option<TransactionId>,
+    pub action_catalog: Option<&'a ActionCatalog>,
 }
 impl<'a> PopulationTickOptions<'a> {
     pub fn empty() -> Self {
         Self { routine_minute: None, routine_disruptions: &[], routine_samples: None,
-            social_interactions: &[], settlement_ids: &[], settlement_transaction: None }
+            social_interactions: &[], settlement_ids: &[], settlement_transaction: None, action_catalog: None }
     }
 }
 
@@ -192,6 +194,10 @@ impl SimulationRuntime {
             let (travel, presence) = state.population.advance_travel_and_presence(
                 target_tick, travel_budgets, closed_edges,
             )?;
+            let action_events = if let Some(catalog) = options.action_catalog {
+                let action_owners = schedule.owners_due(PopulationSubsystem::Actions).iter().copied().collect();
+                state.population.advance_npc_actions(target_tick, &action_owners, catalog)?
+            } else { Vec::new() };
             let mut goal_choices = Vec::new();
             for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
                 if let Some(npc) = state.population.npcs.get(owner) {
@@ -218,7 +224,7 @@ impl SimulationRuntime {
             let payload = PopulationTickEvent {
                 tick: target_tick, schedule, travel, presence, goal_choices,
                 settled_obligation_ids, household_transaction: options.settlement_transaction, routine_executions,
-                social_trust_updates,
+                social_trust_updates, action_events,
             };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 63) | tick),
