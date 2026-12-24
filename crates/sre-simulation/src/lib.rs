@@ -14,6 +14,8 @@ use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickC
 use sre_economy::{Economy, LedgerTransaction};
 use sre_world::{WorldEvent, WorldState};
 use thiserror::Error;
+use std::collections::{BTreeMap, BTreeSet};
+use sre_population::{LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, RouteEdgeId, TravelAdvance};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -21,6 +23,7 @@ pub struct SimulationState {
     config_revision: u64,
     pub economy: Economy,
     pub world: WorldState,
+    pub population: PopulationState,
 }
 
 impl SimulationState {
@@ -30,6 +33,7 @@ impl SimulationState {
             config_revision,
             economy: Economy::default(),
             world: WorldState::default(),
+            population: PopulationState::default(),
         }
     }
 
@@ -41,6 +45,15 @@ impl SimulationState {
 pub enum SimulationEvent {
     EconomyTransaction(LedgerTransaction),
     World(WorldEvent),
+    PopulationTick(PopulationTickEvent),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PopulationTickEvent {
+    pub tick: SimInstant,
+    pub schedule: PopulationSchedule,
+    pub travel: Vec<TravelAdvance>,
+    pub presence: Vec<NpcPresence>,
 }
 
 pub struct SimulationRuntime {
@@ -96,6 +109,38 @@ impl SimulationRuntime {
         self.runtime.execute_tick(target_tick, stage)
     }
 
+    /// Executes the population's travel/presence phases and computes per-
+    /// subsystem LOD batches inside the same whole-tick commit. Route topology
+    /// and travel budgets are explicit inputs; no movement is inferred.
+    pub fn execute_population_tick(
+        &mut self,
+        target_tick: SimInstant,
+        cadence: &LodCadence,
+        travel_budgets: &BTreeMap<NpcId, u64>,
+        closed_edges: &BTreeSet<RouteEdgeId>,
+    ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        let tick = target_tick.ticks();
+        if tick >= (1_u64 << 63) {
+            return Err(AtomicTickError::Stage(PopulationError::TickOutOfRange));
+        }
+        let mut committed_event = None;
+        let commit = self.runtime.execute_tick(target_tick, |state, events| {
+            let schedule = state.population.schedule(target_tick, cadence)?;
+            let (travel, presence) = state.population.advance_travel_and_presence(
+                target_tick, travel_budgets, closed_edges,
+            )?;
+            let payload = PopulationTickEvent { tick: target_tick, schedule, travel, presence };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 63) | tick),
+                order: event_order(target_tick, 30, sre_core::EntityId::new(0), 0),
+                payload: SimulationEvent::PopulationTick(payload.clone()),
+            });
+            committed_event = Some(payload);
+            Ok::<_, PopulationError>(())
+        })?;
+        Ok((commit, committed_event.expect("successful population stage must produce its event")))
+    }
+
     /// Builds a single persistence object containing the state, config
     /// revision, full event journal, and replay boundary for crash-safe save.
     pub fn checkpoint(
@@ -133,6 +178,8 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
+    use sre_population::{GoalBook, HouseholdId, JourneyStatus, LifeStage, LocationId, NpcRecord, NpcPresence, PopulationTier, PresenceStatus, RouteEdge, RouteEdgeId, TravelJourney};
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
         Money::new(amount, CurrencyCode::new("USD").unwrap()).unwrap()
@@ -256,6 +303,71 @@ mod tests {
         assert_eq!(restored.revision(), runtime.revision());
         assert_eq!(restored.journal(), runtime.journal());
         assert_eq!(restored.journal().records()[0].id, EventId::new(300));
+    }
+
+    #[test]
+    fn population_travel_presence_and_lod_commit_atomically_and_checkpoint() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(7), NpcRecord {
+            id: NpcId(7), household: HouseholdId(3), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(7), status: PresenceStatus::AtLocation, location: LocationId(10),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.travel.start(TravelJourney {
+            id: 77, owner: NpcId(7), origin: LocationId(10), destination: LocationId(30),
+            path: vec![LocationId(10), LocationId(20), LocationId(30)],
+            edges: vec![
+                RouteEdge { id: RouteEdgeId(1), from: LocationId(10), to: LocationId(20), cost_units: 5 },
+                RouteEdge { id: RouteEdgeId(2), from: LocationId(20), to: LocationId(30), cost_units: 7 },
+            ],
+            edge_index: 0, edge_progress: 0, started_tick: SimInstant::ZERO,
+            arrived_tick: None, status: JourneyStatus::Travelling,
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (commit, event) = runtime.execute_population_tick(
+            SimInstant::from_ticks(1), &LodCadence::default(),
+            &BTreeMap::from([(NpcId(7), 8)]), &BTreeSet::new(),
+        ).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert_eq!(event.travel[0].budget_used, 8);
+        assert_eq!(event.presence[0].location, LocationId(20));
+        assert_eq!(event.presence[0].edge_progress, 3);
+        assert_eq!(runtime.journal().records().len(), 1);
+        let bytes = postcard::to_allocvec(&runtime.checkpoint().unwrap()).unwrap();
+        let restored = SimulationRuntime::restore(postcard::from_bytes(&bytes).unwrap()).unwrap();
+        assert_eq!(restored.state(), runtime.state());
+        assert_eq!(restored.journal(), runtime.journal());
+    }
+
+    #[test]
+    fn population_tick_failure_rolls_back_roster_and_travel_changes() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(7), NpcRecord {
+            id: NpcId(7), household: HouseholdId(3), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.travel.start(TravelJourney {
+            id: 78, owner: NpcId(7), origin: LocationId(10), destination: LocationId(20),
+            path: vec![LocationId(10), LocationId(20)],
+            edges: vec![RouteEdge { id: RouteEdgeId(3), from: LocationId(10), to: LocationId(20), cost_units: 4 }],
+            edge_index: 0, edge_progress: 0, started_tick: SimInstant::ZERO,
+            arrived_tick: None, status: JourneyStatus::Travelling,
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let before = runtime.state().clone();
+        let result = runtime.execute_population_tick(
+            SimInstant::from_ticks(1), &LodCadence::default(),
+            &BTreeMap::from([(NpcId(7), 2)]), &BTreeSet::new(),
+        );
+        assert!(matches!(result, Err(AtomicTickError::Stage(PopulationError::PresenceJourneyConflict(NpcId(7))))));
+        assert_eq!(runtime.state(), &before);
+        assert!(runtime.journal().records().is_empty());
+        assert_eq!(runtime.tick(), SimInstant::ZERO);
     }
 
     #[test]
