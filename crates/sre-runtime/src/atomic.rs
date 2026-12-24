@@ -27,6 +27,25 @@ where
         Self { state, journal: EventJournal::default(), tick: initial_tick, revision: 0 }
     }
 
+    /// Restores a committed runtime from one checkpoint's state and journal.
+    /// The caller must validate the checkpoint's replay cursor before calling.
+    pub fn restore(
+        state: S,
+        journal: EventJournal<E>,
+        tick: SimInstant,
+        revision: u64,
+    ) -> Result<Self, RuntimeRestoreError> {
+        if let Some(last) = journal.records().last() {
+            if last.order.tick > tick {
+                return Err(RuntimeRestoreError::JournalAhead {
+                    journal_tick: last.order.tick,
+                    snapshot_tick: tick,
+                });
+            }
+        }
+        Ok(Self { state, journal, tick, revision })
+    }
+
     pub fn state(&self) -> &S { &self.state }
     pub fn journal(&self) -> &EventJournal<E> { &self.journal }
     pub const fn tick(&self) -> SimInstant { self.tick }
@@ -239,4 +258,11 @@ mod tests {
         assert_eq!(runtime.state().wallet, 90);
         assert_eq!(runtime.revision(), 1);
     }
+}
+
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
+pub enum RuntimeRestoreError {
+    #[error("journal ends at {journal_tick:?}, after snapshot tick {snapshot_tick:?}")]
+    JournalAhead { journal_tick: SimInstant, snapshot_tick: SimInstant },
 }
