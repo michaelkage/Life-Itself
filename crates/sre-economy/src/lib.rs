@@ -196,13 +196,18 @@ pub struct OwnedProperty {
     pub purchase_transaction: TransactionId,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct MarketTrade {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TradeSide { Buy, Sell }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StockTradeRequest {
     pub transaction: TransactionId,
     pub trader: u64,
+    pub cash_account: AccountId,
+    pub broker_account: AccountId,
     pub instrument: AssetId,
     pub units: u64,
-    pub unit_price: Money,
+    pub side: TradeSide,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -383,45 +388,50 @@ impl Economy {
     }
 
     pub fn trade_stock(
-        &mut self, config: &GameplayConfig, id: TransactionId, trader: u64,
-        cash_account: AccountId, broker_account: AccountId, instrument_id: AssetId,
-        units: u64, buy: bool,
+        &mut self, config: &GameplayConfig, request: StockTradeRequest,
     ) -> Result<ApplyOutcome, EconomyError> {
         if !config.enable_stock_market { return Err(EconomyError::FeatureDisabled("stock market")); }
-        if units == 0 { return Err(EconomyError::InvalidUnitCount); }
-        let command = (trader, instrument_id, units, buy);
+        if request.units == 0 { return Err(EconomyError::InvalidUnitCount); }
+        let id = request.transaction;
+        let buy = request.side == TradeSide::Buy;
+        let command = (request.trader, request.instrument, request.units, buy);
         if let Some(existing) = self.completed_trades.get(&id) {
             return if *existing == command { Ok(ApplyOutcome::Duplicate) }
             else { Err(EconomyError::ConflictingTransaction(id)) };
         }
-        let instrument = self.instruments.get(&instrument_id).ok_or(EconomyError::UnknownAsset(instrument_id))?.clone();
-        let total = i128::from(instrument.price.minor_units).checked_mul(i128::from(units))
+        let instrument = self.instruments.get(&request.instrument)
+            .ok_or(EconomyError::UnknownAsset(request.instrument))?.clone();
+        let total = i128::from(instrument.price.minor_units)
+            .checked_mul(i128::from(request.units))
             .ok_or(EconomyError::ArithmeticOverflow)?;
         let total = i64::try_from(total).map_err(|_| EconomyError::ArithmeticOverflow)?;
-        self.ensure_currency(cash_account, &instrument.price.currency)?;
-        self.ensure_currency(broker_account, &instrument.price.currency)?;
+        self.ensure_currency(request.cash_account, &instrument.price.currency)?;
+        self.ensure_currency(request.broker_account, &instrument.price.currency)?;
         let postings = if buy {
-            let held = self.holding(trader, instrument_id);
-            held.checked_add(units).ok_or(EconomyError::ArithmeticOverflow)?;
+            let held = self.holding(request.trader, request.instrument);
+            held.checked_add(request.units).ok_or(EconomyError::ArithmeticOverflow)?;
             vec![
-                Posting { account: broker_account, side: Side::Debit, amount_minor: total },
-                Posting { account: cash_account, side: Side::Credit, amount_minor: total },
+                Posting { account: request.broker_account, side: Side::Debit, amount_minor: total },
+                Posting { account: request.cash_account, side: Side::Credit, amount_minor: total },
             ]
         } else {
-            let held = self.holding(trader, instrument_id);
-            if held < units { return Err(EconomyError::InvalidUnitCount); }
+            let held = self.holding(request.trader, request.instrument);
+            if held < request.units { return Err(EconomyError::InvalidUnitCount); }
             vec![
-                Posting { account: cash_account, side: Side::Debit, amount_minor: total },
-                Posting { account: broker_account, side: Side::Credit, amount_minor: total },
+                Posting { account: request.cash_account, side: Side::Debit, amount_minor: total },
+                Posting { account: request.broker_account, side: Side::Credit, amount_minor: total },
             ]
         };
-        let outcome = self.ledger.apply(LedgerTransaction { id, memo: if buy { "stock purchase" } else { "stock sale" }.into(), postings })?;
-        let owner_holdings = self.holdings.entry(trader).or_default();
-        let holding = owner_holdings.entry(instrument_id).or_default();
-        if buy { *holding = holding.checked_add(units).ok_or(EconomyError::ArithmeticOverflow)?; }
-        else { *holding -= units; }
+        self.ledger.apply(LedgerTransaction {
+            id,
+            memo: if buy { "stock purchase" } else { "stock sale" }.into(),
+            postings,
+        })?;
+        let owner_holdings = self.holdings.entry(request.trader).or_default();
+        let holding = owner_holdings.entry(request.instrument).or_default();
+        if buy { *holding += request.units; } else { *holding -= request.units; }
         self.completed_trades.insert(id, command);
-        Ok(outcome)
+        Ok(ApplyOutcome::Applied)
     }
 
     /// Apply a deterministic market movement supplied by the simulation's
@@ -558,11 +568,11 @@ mod tests {
     fn stock_trade_updates_cash_and_holdings_atomically() {
         let mut e = funded_economy();
         e.add_instrument(MarketInstrument { id: AssetId(40), symbol: "LIFE".into(), price: money(100), outstanding_units: 1_000_000 }).unwrap();
-        e.trade_stock(&GameplayConfig::default(), TransactionId(40), 7, AccountId(1), AccountId(2), AssetId(40), 25, true).unwrap();
+        e.trade_stock(&GameplayConfig::default(), StockTradeRequest { transaction: TransactionId(40), trader: 7, cash_account: AccountId(1), broker_account: AccountId(2), instrument: AssetId(40), units: 25, side: TradeSide::Buy }).unwrap();
         assert_eq!(e.holding(7, AssetId(40)), 25);
         assert_eq!(e.ledger.account(AccountId(1)).unwrap().debit_balance, 97_500);
-        assert_eq!(e.trade_stock(&GameplayConfig::default(), TransactionId(40), 7, AccountId(1), AccountId(2), AssetId(40), 25, true).unwrap(), ApplyOutcome::Duplicate);
-        assert_eq!(e.trade_stock(&GameplayConfig::default(), TransactionId(40), 8, AccountId(1), AccountId(2), AssetId(40), 25, true), Err(EconomyError::ConflictingTransaction(TransactionId(40))));
+        assert_eq!(e.trade_stock(&GameplayConfig::default(), StockTradeRequest { transaction: TransactionId(40), trader: 7, cash_account: AccountId(1), broker_account: AccountId(2), instrument: AssetId(40), units: 25, side: TradeSide::Buy }).unwrap(), ApplyOutcome::Duplicate);
+        assert_eq!(e.trade_stock(&GameplayConfig::default(), StockTradeRequest { transaction: TransactionId(40), trader: 8, cash_account: AccountId(1), broker_account: AccountId(2), instrument: AssetId(40), units: 25, side: TradeSide::Buy }), Err(EconomyError::ConflictingTransaction(TransactionId(40))));
     }
 
     #[test]
@@ -582,8 +592,7 @@ mod tests {
         e.add_property(PropertyListing { id: AssetId(50), price: money(500), available: true }).unwrap();
         let snapshot = e.browser_snapshot(&GameplayConfig::default()).unwrap();
         assert_eq!(snapshot.properties.len(), 1);
-        let mut config = GameplayConfig::default();
-        config.enable_in_game_browser = false;
+        let config = GameplayConfig { enable_in_game_browser: false, ..GameplayConfig::default() };
         assert_eq!(e.browser_snapshot(&config), Err(EconomyError::FeatureDisabled("in-game browser")));
     }
 
@@ -591,7 +600,7 @@ mod tests {
     fn economy_state_round_trips_through_snapshot_codec() {
         let mut e = funded_economy();
         e.add_instrument(MarketInstrument { id: AssetId(42), symbol: "SIM".into(), price: money(75), outstanding_units: 1000 }).unwrap();
-        e.trade_stock(&GameplayConfig::default(), TransactionId(42), 9, AccountId(1), AccountId(2), AssetId(42), 2, true).unwrap();
+        e.trade_stock(&GameplayConfig::default(), StockTradeRequest { transaction: TransactionId(42), trader: 9, cash_account: AccountId(1), broker_account: AccountId(2), instrument: AssetId(42), units: 2, side: TradeSide::Buy }).unwrap();
         let bytes = postcard::to_allocvec(&e).unwrap();
         let decoded: Economy = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(decoded, e);
@@ -600,8 +609,7 @@ mod tests {
 
     #[test]
     fn feature_gates_block_domain_actions() {
-        let mut config = GameplayConfig::default();
-        config.enable_mobile_deposits = false;
+        let config = GameplayConfig { enable_mobile_deposits: false, ..GameplayConfig::default() };
         let mut e = funded_economy();
         assert_eq!(e.deposit(&config, TransactionId(1), AccountId(1), AccountId(2), money(1)),
             Err(EconomyError::FeatureDisabled("mobile deposits")));
