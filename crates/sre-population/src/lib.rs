@@ -1101,8 +1101,10 @@ mod tests {
         state.start_purposeful_travel(journey(), TravelPurpose::Goal(GoalId(9)), true).unwrap();
         state.advance_travel_and_presence(SimInstant::from_ticks(1), &BTreeMap::from([(NpcId(1), 12)]), &BTreeSet::new()).unwrap();
         let view = state.follow_npc(NpcId(1), SimInstant::from_ticks(1), 10).unwrap();
-        assert_eq!(view.active_activity.as_ref().unwrap().status, ActivityStatus::Completed);
-        assert_eq!(view.active_activity.as_ref().unwrap().progress_milli, 1_000);
+        assert!(view.active_activity.is_none());
+        assert_eq!(view.latest_activity.as_ref().unwrap().status, ActivityStatus::Completed);
+        assert_eq!(view.latest_activity.as_ref().unwrap().progress_milli, 1_000);
+        assert_eq!(view.history_count, 1);
         assert_eq!(view.presence.as_ref().unwrap().location, LocationId(30));
     }
 
