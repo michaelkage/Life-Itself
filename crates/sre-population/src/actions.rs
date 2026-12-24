@@ -261,7 +261,7 @@ impl ActionRuntime {
         if let Some(plan) = state.plan.as_mut() {
             if plan.actions.first() == Some(&active.action_id) { plan.actions.remove(0); }
         }
-        goals.update_progress(active.goal, definition.goal_progress_milli, None)?;
+        goals.update_progress(active.goal, definition.goal_progress_milli, None).map_err(ActionError::Population)?;
         activities.set_status(owner, tick, ActivityStatus::Completed, format!("{} completed", definition.name))?;
         let event = self.emit(owner, tick, ActionEventKind::Completed, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, format!("{} completed; effects committed", definition.name))?;
         Ok(Some(event))
@@ -303,7 +303,8 @@ pub enum ActionError {
     #[error("action event ID space exhausted for NPC {0:?}")] EventIdExhausted(NpcId),
     #[error("action event description must not be empty")] EmptyDescription,
     #[error("action {0:?} was already completed")] DuplicateCompletion(u64),
-    #[error("goal update failed: {0}")] Goal(String),
+    #[error(transparent)] Activity(#[from] crate::ActivityError),
+    #[error("population state update failed: {0}")] Population(PopulationError),
 }
 
 #[cfg(test)]
