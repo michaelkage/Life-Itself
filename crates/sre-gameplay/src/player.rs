@@ -140,4 +140,23 @@ mod tests {
         let disabled = GameplayConfig { enable_dual_wield: false, ..config };
         assert!(!can_dual_wield(&disabled, WeaponClass::Pistol));
     }
+
+    #[test]
+    fn prone_modifiers_reduce_speed_hitbox_and_sway() {
+        let (stance, modifiers) = stance_modifiers(&GameplayConfig::default(), PlayerStance::Prone);
+        assert_eq!(stance, PlayerStance::Prone);
+        assert!(modifiers.movement_speed_permille < 1000);
+        assert!(modifiers.hitbox_height_permille < 1000);
+        assert!(modifiers.weapon_sway_permille < 1000);
+        assert!(modifiers.movement_speed_permille < modifiers.hitbox_height_permille);
+    }
+
+    #[test]
+    fn disabled_prone_uses_crouch_modifiers() {
+        let config = GameplayConfig { enable_prone: false, ..GameplayConfig::default() };
+        let (stance, modifiers) = stance_modifiers(&config, PlayerStance::Prone);
+        assert_eq!(stance, PlayerStance::Crouched);
+        assert_eq!(modifiers.movement_speed_permille, 650);
+    }
+
 }
