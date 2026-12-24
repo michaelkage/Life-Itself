@@ -836,7 +836,7 @@ mod tests {
         assert_eq!(ledger.trust_at(NpcId(1), NpcId(2), SimInstant::from_ticks(1)), 500);
         assert_eq!(ledger.trust_at(NpcId(1), NpcId(2), SimInstant::from_ticks(2)), 750);
         assert_eq!(ledger.trust_at(NpcId(2), NpcId(1), SimInstant::from_ticks(3)), 250);
-        assert_eq!(ledger.add_many(&[positive.clone()]).unwrap()[0].trust_milli, 750);
+        assert_eq!(ledger.add_many(std::slice::from_ref(&positive)).unwrap()[0].trust_milli, 750);
         let conflicting = SocialInteraction { strength_milli: 400, ..positive };
         assert!(matches!(ledger.add_many(&[conflicting]), Err(PopulationError::ConflictingSocialInteraction(1))));
     }
@@ -850,7 +850,7 @@ mod tests {
             id: 9, observer: NpcId(1), target: NpcId(2), direction: TrustDirection::Build,
             strength_milli: 1_000, observed_tick: SimInstant::from_ticks(1), context: "helped".into(),
         };
-        assert!(state.apply_social_interactions(SimInstant::from_ticks(1), &BTreeSet::from([NpcId(1)]), &[interaction.clone()]).unwrap().is_empty());
+        assert!(state.apply_social_interactions(SimInstant::from_ticks(1), &BTreeSet::from([NpcId(1)]), std::slice::from_ref(&interaction)).unwrap().is_empty());
         assert_eq!(state.social_trust.interactions().count(), 0);
         state.apply_social_interactions(SimInstant::from_ticks(1), &BTreeSet::from([NpcId(1), NpcId(2)]), &[interaction]).unwrap();
         assert_eq!(state.social_trust.get(NpcId(1), NpcId(2)).trust_milli, 1_000);
@@ -874,7 +874,7 @@ mod tests {
         let result = ledger.execute(SimInstant::from_ticks(2), 500, &definition, std::slice::from_ref(&disruption), 100).unwrap();
         assert_eq!(result.resolution.outcome, RoutineOutcome::Redirected);
         assert_eq!(result.resolution.actual_activity, "remote_work");
-        assert_eq!(ledger.execute(SimInstant::from_ticks(2), 500, &definition, &[disruption.clone()], 100).unwrap(), result);
+        assert_eq!(ledger.execute(SimInstant::from_ticks(2), 500, &definition, std::slice::from_ref(&disruption), 100).unwrap(), result);
         assert!(matches!(ledger.execute(SimInstant::from_ticks(2), 500, &definition, &[disruption], 101), Err(PopulationError::ConflictingRoutineReplay(_))));
     }
 
