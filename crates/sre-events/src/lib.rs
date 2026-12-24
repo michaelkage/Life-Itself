@@ -340,3 +340,63 @@ mod tests {
         assert_eq!(decoded.append(event(3, 2, 11)), Ok(AppendOutcome::Appended { index: 2 }));
     }
 }
+
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use sre_core::{EntityId, SimInstant};
+
+    fn record(id: u64, sequence: u32, payload: u32) -> EventRecord<u32> {
+        EventRecord {
+            id: EventId::new(id),
+            order: EventOrder {
+                tick: SimInstant::from_ticks(5),
+                phase: 1,
+                source: EntityId::new(1),
+                sequence,
+            },
+            payload,
+        }
+    }
+
+    #[test]
+    fn batch_append_commits_new_events_and_reports_identical_duplicates() {
+        let mut journal = EventJournal::default();
+        let result = journal.append_batch(vec![
+            record(1, 0, 10),
+            record(1, 0, 10),
+            record(2, 1, 20),
+        ]).unwrap();
+        assert_eq!(result, vec![
+            AppendOutcome::Appended { index: 0 },
+            AppendOutcome::Duplicate { index: 0 },
+            AppendOutcome::Appended { index: 1 },
+        ]);
+        assert_eq!(journal.records().len(), 2);
+    }
+
+    #[test]
+    fn invalid_batch_leaves_existing_journal_unchanged() {
+        let mut journal = EventJournal::default();
+        journal.append(record(1, 0, 10)).unwrap();
+        let before = journal.clone();
+        let result = journal.append_batch(vec![
+            record(2, 1, 20),
+            record(3, 0, 30),
+        ]);
+        assert!(matches!(result, Err(JournalError::OrderRegression { .. })));
+        assert_eq!(journal, before);
+    }
+
+    #[test]
+    fn conflicting_duplicate_inside_batch_is_rejected_without_mutation() {
+        let mut journal = EventJournal::default();
+        let result = journal.append_batch(vec![
+            record(1, 0, 10),
+            record(1, 0, 11),
+        ]);
+        assert_eq!(result, Err(JournalError::ConflictingDuplicate(1)));
+        assert!(journal.records().is_empty());
+    }
+}
