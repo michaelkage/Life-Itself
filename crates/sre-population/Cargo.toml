@@ -9,3 +9,6 @@ license.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 sre-core = { path = "../sre-core" }
+
+[dev-dependencies]
+postcard.workspace = true
