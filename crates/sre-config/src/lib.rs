@@ -40,6 +40,9 @@ pub struct GameplayConfig {
     pub enable_submarines: bool,
     pub enable_enterable_airliners: bool,
     pub enable_high_dive_survival: bool,
+    pub enable_hotel_lodging: bool,
+    pub enable_emergency_dispatch: bool,
+    pub enable_combat_zone_policies: bool,
     pub disable_safezone_car_locks: bool,
 
     pub weapon_carry_mode: WeaponCarryMode,
@@ -81,6 +84,9 @@ impl Default for GameplayConfig {
             enable_submarines: true,
             enable_enterable_airliners: true,
             enable_high_dive_survival: true,
+            enable_hotel_lodging: true,
+            enable_emergency_dispatch: true,
+            enable_combat_zone_policies: true,
             disable_safezone_car_locks: true,
             weapon_carry_mode: WeaponCarryMode::Arcade,
             enable_dual_wield: true,
@@ -154,6 +160,9 @@ mod tests {
         let config = GameplayConfig::default();
         assert!(config.enable_vehicle_air_control);
         assert!(config.enable_submarines);
+        assert!(config.enable_hotel_lodging);
+        assert!(config.enable_emergency_dispatch);
+        assert!(config.enable_combat_zone_policies);
         assert!(config.enable_property_market);
         assert!(config.enable_pet_system);
         assert_eq!(config.weapon_carry_mode, WeaponCarryMode::Arcade);

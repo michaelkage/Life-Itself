@@ -11,6 +11,9 @@ until subsystem parity is demonstrated with deterministic fixtures.
 - **sre-runtime** — tick staging and transaction lifecycle contracts.
 - **sre-persistence** — versioned snapshot envelope primitives.
 - **sre-benchmarks** — Criterion baselines for low-level deterministic primitives.
+- **sre-gameplay** — engine-independent player controls, combat loadout, camera, and vehicle intent.
+- **sre-economy** — balanced ledger, property/business/market transactions, and dealership orders.
+- **sre-world** — vehicle interiors, submarine survival, lodging, restaurant service, emergency dispatch, and NPC combat policy.
 
 ## Invariants
 
@@ -31,5 +34,6 @@ cargo bench -p sre-benchmarks
 ```
 
 This initial foundation is not a claim of behavioural parity. Parity fixtures,
-whole-world transaction rollback, replay journals, and subsystem implementations
-are subsequent migration gates.
+whole-world transaction rollback, durable replay orchestration, and concrete
+engine adapters remain migration gates. Phase 3 world-domain state is serializable
+and emits typed events; engine presentation and physics bindings are separate.
