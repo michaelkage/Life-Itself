@@ -237,9 +237,11 @@ pub struct RoutineResolution {
     pub delay_minutes: u16,
     pub disruption_ids: Vec<u64>,
 }
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub struct RoutineExecutionId { pub routine_id: u64, pub tick: SimInstant }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoutineExecution {
-    pub execution_id: u64,
+    pub execution_id: RoutineExecutionId,
     pub tick: SimInstant,
     pub minute_of_day: u16,
     pub outcome_sample_milli: u16,
@@ -265,7 +267,7 @@ impl RoutinePlanBook {
     pub fn iter(&self) -> impl Iterator<Item = &RoutineDefinition> { self.definitions.values() }
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct RoutineExecutionLedger { records: BTreeMap<u64, RoutineExecution> }
+pub struct RoutineExecutionLedger { records: BTreeMap<RoutineExecutionId, RoutineExecution> }
 impl RoutineExecutionLedger {
     pub fn get(&self, id: RoutineExecutionId) -> Option<&RoutineExecution> { self.records.get(&id) }
     pub fn iter(&self) -> impl Iterator<Item = &RoutineExecution> { self.records.values() }
