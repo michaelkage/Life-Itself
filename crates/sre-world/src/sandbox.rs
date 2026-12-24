@@ -201,9 +201,6 @@ impl PetCompanion {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum EquipmentSlot { LeftHip, RightHip, Back, LeftHand, RightHand }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum HandAccessoryKind { Gloves, Watch, Bracelet, Ring }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
