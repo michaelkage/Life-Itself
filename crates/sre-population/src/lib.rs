@@ -797,16 +797,16 @@ impl PopulationState {
             let completed = journey.edges.iter().take(journey.edge_index).fold(0_u64, |sum, edge| sum.saturating_add(edge.cost_units));
             let partial = if journey.edge_index < journey.edges.len() { journey.edge_progress } else { 0 };
             let progress = ((completed.saturating_add(partial) as u128 * 1_000) / total as u128).min(1_000) as u16;
-            if self.activities.active(update.owner).is_some() {
+            if let Some(previous_activity) = self.activities.active(update.owner).cloned() {
                 self.activities.advance(
                     update.owner, tick, progress, Some(update.to),
                     if update.arrived { "arrived at intended destination" } else if update.status == JourneyStatus::Blocked { "route blocked; holding position" } else { "travelling toward intended destination" },
                 )?;
                 if update.arrived {
                     self.activities.set_status(update.owner, tick, ActivityStatus::Completed, "travel completed")?;
-                } else if update.status == JourneyStatus::Blocked {
+                } else if update.status == JourneyStatus::Blocked && previous_activity.status != ActivityStatus::Paused {
                     self.activities.set_status(update.owner, tick, ActivityStatus::Paused, "travel paused by route closure")?;
-                } else if update.status == JourneyStatus::Travelling {
+                } else if update.status == JourneyStatus::Travelling && previous_activity.status != ActivityStatus::Performing {
                     self.activities.set_status(update.owner, tick, ActivityStatus::Performing, "travel continuing along the planned route")?;
                 }
             }
