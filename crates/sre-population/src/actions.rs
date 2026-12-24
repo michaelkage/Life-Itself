@@ -244,7 +244,9 @@ impl ActionRuntime {
             let event = self.emit(owner, tick, ActionEventKind::Interrupted, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, "live precondition invalidated the action")?;
             return Ok(Some(event));
         }
-        active.progress_ticks = active.progress_ticks.saturating_add(1).min(active.duration_ticks);
+        let elapsed_ticks = tick.ticks().saturating_sub(active.last_advanced_tick.ticks())
+            .min(u64::from(u32::MAX)) as u32;
+        active.progress_ticks = active.progress_ticks.saturating_add(elapsed_ticks).min(active.duration_ticks);
         active.last_advanced_tick = tick;
         let progress = ((u64::from(active.progress_ticks) * 1_000) / u64::from(active.duration_ticks)) as u16;
         activities.advance(owner, tick, progress, None, format!("{} in progress", definition.name))?;
