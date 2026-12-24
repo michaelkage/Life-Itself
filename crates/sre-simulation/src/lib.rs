@@ -492,7 +492,11 @@ mod tests {
         }];
         let (_, event) = runtime.execute_population_tick_with_routines(
             SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
-            &BTreeSet::new(), 500, &disruptions, &BTreeMap::from([(77, 100)]), &[], &[], None,
+            &BTreeSet::new(), PopulationTickOptions {
+                routine_minute: Some(500), routine_disruptions: &disruptions,
+                routine_samples: Some(&BTreeMap::from([(77, 100)])), social_interactions: &[],
+                settlement_ids: &[], settlement_transaction: None,
+            },
         ).unwrap();
         assert_eq!(event.routine_executions.len(), 1);
         assert_eq!(event.routine_executions[0].resolution.outcome, RoutineOutcome::Redirected);
@@ -523,7 +527,11 @@ mod tests {
         };
         let (_, event) = runtime.execute_population_tick_with_routines(
             SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
-            &BTreeSet::new(), 700, &[], &BTreeMap::new(), &[interaction], &[], None,
+            &BTreeSet::new(), PopulationTickOptions {
+                routine_minute: Some(700), routine_disruptions: &[],
+                routine_samples: Some(&BTreeMap::new()), social_interactions: &[interaction],
+                settlement_ids: &[], settlement_transaction: None,
+            },
         ).unwrap();
         assert_eq!(event.social_trust_updates[0].trust_milli, 900);
         assert_eq!(runtime.state().population.social_trust.trust_at(NpcId(7), NpcId(8), SimInstant::from_ticks(1)), 900);
