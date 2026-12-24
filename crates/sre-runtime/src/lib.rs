@@ -1,7 +1,9 @@
 //! Runtime transaction contracts. Subsystem execution is deliberately injected.
 
+mod atomic;
 mod transaction;
 
+pub use atomic::{AtomicTickError, AtomicTickRuntime, TickCommit};
 pub use transaction::{CommitError, TickTransaction, VersionedState};
 
 use sre_core::{SimDuration, SimInstant};
