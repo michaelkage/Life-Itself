@@ -261,7 +261,12 @@ impl ActionRuntime {
         if let Some(plan) = state.plan.as_mut() {
             if plan.actions.first() == Some(&active.action_id) { plan.actions.remove(0); }
         }
-        goals.update_progress(active.goal, definition.goal_progress_milli, None).map_err(|error| ActionError::GoalUpdateFailed(error.to_string()))?;
+        let current_goal_progress = goals.get(active.goal)
+            .ok_or_else(|| ActionError::GoalUpdateFailed(format!("goal {:?} disappeared during execution", active.goal)))?
+            .progress_milli;
+        let combined_goal_progress = current_goal_progress.saturating_add(definition.goal_progress_milli).min(1_000);
+        goals.update_progress(active.goal, combined_goal_progress, None)
+            .map_err(|error| ActionError::GoalUpdateFailed(error.to_string()))?;
         activities.set_status(owner, tick, ActivityStatus::Completed, format!("{} completed", definition.name))?;
         let event = self.emit(owner, tick, ActionEventKind::Completed, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, format!("{} completed; effects committed", definition.name))?;
         Ok(Some(event))
