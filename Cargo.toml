@@ -12,6 +12,7 @@ members = [
     "crates/sre-economy",
     "crates/sre-world",
     "crates/sre-simulation",
+    "crates/sre-population",
 ]
 
 [workspace.package]
