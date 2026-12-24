@@ -94,3 +94,23 @@ mod tests {
         assert_eq!(decoded.journal().records()[0].id, EventId::new(1));
     }
 }
+
+
+    #[test]
+    fn phase_four_events_share_the_canonical_world_journal() {
+        let mut stream = WorldEventStream::default();
+        let order = order(0);
+        let event = WorldEvent::Sandbox(crate::SandboxEvent::Equipment(
+            crate::EquipmentEvent::HolsterChanged {
+                side: crate::HolsterSide::Right,
+                weapon_id: Some(77),
+            },
+        ));
+        assert_eq!(stream.append(EventId::new(44), order, event),
+            Ok(AppendOutcome::Appended { index: 0 }));
+        assert_eq!(stream.append(EventId::new(44), order, event),
+            Ok(AppendOutcome::Duplicate { index: 0 }));
+        let encoded = serde_json::to_vec(&stream).unwrap();
+        let decoded: WorldEventStream = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded.journal().records()[0].payload, event);
+    }
