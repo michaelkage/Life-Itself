@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 sre-config = { path = "../sre-config" }
 sre-core = { path = "../sre-core" }
+thiserror.workspace = true
