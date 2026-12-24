@@ -97,6 +97,64 @@ impl<T: Clone + Eq> EventJournal<T> {
         Ok(AppendOutcome::Appended { index })
     }
 
+    /// Validates a complete batch before mutating the journal. Logical errors
+    /// and vector reservation failures leave the original journal untouched.
+    /// Identical duplicate IDs are ignored; conflicting reuse is rejected.
+    pub fn append_batch(
+        &mut self,
+        incoming: Vec<EventRecord<T>>,
+    ) -> Result<Vec<AppendOutcome>, JournalError> {
+        let mut accepted: Vec<EventRecord<T>> = Vec::new();
+        let mut staged_ids: BTreeMap<EventId, usize> = BTreeMap::new();
+        let mut outcomes = Vec::with_capacity(incoming.len());
+        let mut previous_order = self.records.last().map(|record| record.order);
+
+        for record in incoming {
+            if let Some(&index) = self.index_by_id.get(&record.id) {
+                if self.records[index] != record {
+                    return Err(JournalError::ConflictingDuplicate(record.id.get()));
+                }
+                outcomes.push(AppendOutcome::Duplicate { index });
+                continue;
+            }
+
+            if let Some(&accepted_index) = staged_ids.get(&record.id) {
+                if accepted[accepted_index] != record {
+                    return Err(JournalError::ConflictingDuplicate(record.id.get()));
+                }
+                outcomes.push(AppendOutcome::Duplicate {
+                    index: self.records.len() + accepted_index,
+                });
+                continue;
+            }
+
+            if let Some(previous) = previous_order {
+                if record.order < previous {
+                    return Err(JournalError::OrderRegression {
+                        previous,
+                        incoming: record.order,
+                    });
+                }
+            }
+
+            let accepted_index = accepted.len();
+            staged_ids.insert(record.id, accepted_index);
+            previous_order = Some(record.order);
+            accepted.push(record);
+            outcomes.push(AppendOutcome::Appended {
+                index: self.records.len() + accepted_index,
+            });
+        }
+
+        self.records.try_reserve(accepted.len()).map_err(|_| JournalError::IndexOverflow)?;
+        for record in accepted {
+            let index = self.records.len();
+            self.index_by_id.insert(record.id, index);
+            self.records.push(record);
+        }
+        Ok(outcomes)
+    }
+
     pub fn get(&self, id: EventId) -> Option<&EventRecord<T>> {
         self.index_by_id.get(&id).and_then(|&index| self.records.get(index))
     }
