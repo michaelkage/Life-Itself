@@ -733,14 +733,16 @@ impl PopulationState {
         }
         let mut output = Vec::new();
         for owner in due_owners {
-            let active = self.actions.state(*owner).is_some_and(|state| state.active.is_some());
-            if active {
+            let Some(action_state) = self.actions.state(*owner) else { continue; };
+            if action_state.active.is_some() {
                 let record = self.npcs.get_mut(owner).ok_or(PopulationError::RosterMismatch)?;
                 if let Some(event) = self.actions.advance(*owner, tick, catalog, &mut self.activities, &mut record.goals)? {
                     output.push(event);
                 }
-            } else if let Some(active) = self.actions.start_next(*owner, tick, catalog, &mut self.activities)? {
-                output.push(self.actions.events(*owner).find(|event| event.execution_id == Some(active.execution_id) && event.kind == ActionEventKind::Started).cloned().ok_or(PopulationError::ActionEventMissing(active.execution_id))?);
+            } else if action_state.plan.is_some() {
+                if let Some(active) = self.actions.start_next(*owner, tick, catalog, &mut self.activities)? {
+                    output.push(self.actions.events(*owner).find(|event| event.execution_id == Some(active.execution_id) && event.kind == ActionEventKind::Started).cloned().ok_or(PopulationError::ActionEventMissing(active.execution_id))?);
+                }
             }
         }
         Ok(output)
