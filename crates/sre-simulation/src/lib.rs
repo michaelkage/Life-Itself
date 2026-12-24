@@ -153,7 +153,8 @@ impl SimulationRuntime {
         self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges, options)
     }
 
-    /// Runs routine resolution and social trust updates from explicit evidence.
+    /// Compatibility entry point for callers migrating from routine-driven ticks.
+    /// Routine windows are not executed automatically; they are not scheduled jobs.
     pub fn execute_population_tick_with_routines(
         &mut self,
         target_tick: SimInstant,
@@ -162,9 +163,6 @@ impl SimulationRuntime {
         closed_edges: &BTreeSet<RouteEdgeId>,
         options: PopulationTickOptions<'_>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
-        if options.routine_minute.is_none() {
-            return Err(AtomicTickError::Stage(PopulationError::InvalidRoutineSample));
-        }
         self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges, options)
     }
 
@@ -179,15 +177,10 @@ impl SimulationRuntime {
         if options.settlement_ids.is_empty() != options.settlement_transaction.is_none() {
             return Err(AtomicTickError::Stage(PopulationError::InvalidSettlementBatch));
         }
-        if options.routine_minute.is_some() && options.routine_samples.is_none() {
-            return Err(AtomicTickError::Stage(PopulationError::InvalidRoutineSample));
-        }
         let tick = target_tick.ticks();
         if tick >= (1_u64 << 63) {
             return Err(AtomicTickError::Stage(PopulationError::TickOutOfRange));
         }
-        let empty_samples = BTreeMap::new();
-        let routine_samples = options.routine_samples.unwrap_or(&empty_samples);
         let mut committed_event = None;
         let commit = self.runtime.execute_tick(target_tick, |state, events| {
             let schedule = state.population.schedule(target_tick, cadence)?;
@@ -208,10 +201,9 @@ impl SimulationRuntime {
             }
             let social_owners = schedule.owners_due(PopulationSubsystem::Social).iter().copied().collect();
             let social_trust_updates = state.population.apply_social_interactions(target_tick, &social_owners, options.social_interactions)?;
-            let routine_executions = if let Some(minute) = options.routine_minute {
-                let routine_owners = schedule.owners_due(PopulationSubsystem::Routines).iter().copied().collect();
-                state.population.execute_routines(target_tick, minute, &routine_owners, options.routine_disruptions, routine_samples)?
-            } else { Vec::new() };
+            // Routine definitions are intent/preferences only. They never
+            // dispatch actions or create time-triggered world outcomes.
+            let routine_executions = Vec::new();
             let mut settled_obligation_ids = Vec::new();
             if let Some(transaction_id) = options.settlement_transaction {
                 let outcome: ApplyOutcome = state.population.households.settle_many(
