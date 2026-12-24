@@ -463,6 +463,10 @@ mod tests {
             birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
             goals: GoalBook::default(),
         });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(7), status: PresenceStatus::AtLocation, location: LocationId(8),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
         state.population.routine_plans.add(RoutineDefinition {
             id: 77, owner: NpcId(7), start_minute: 400, end_minute: 600,
             activity: "commute".into(), location: Some(LocationId(8)), priority_milli: 800,
