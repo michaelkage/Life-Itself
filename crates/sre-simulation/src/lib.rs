@@ -11,11 +11,11 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{Economy, LedgerTransaction};
+use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, RouteEdgeId, TravelAdvance};
+use sre_population::{GoalEvaluation, LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, TravelAdvance};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -54,6 +54,9 @@ pub struct PopulationTickEvent {
     pub schedule: PopulationSchedule,
     pub travel: Vec<TravelAdvance>,
     pub presence: Vec<NpcPresence>,
+    pub goal_choices: Vec<(NpcId, GoalEvaluation)>,
+    pub settled_obligation_ids: Vec<u64>,
+    pub household_transaction: Option<TransactionId>,
 }
 
 pub struct SimulationRuntime {
@@ -119,6 +122,24 @@ impl SimulationRuntime {
         travel_budgets: &BTreeMap<NpcId, u64>,
         closed_edges: &BTreeSet<RouteEdgeId>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        self.execute_population_tick_with_households(target_tick, cadence, travel_budgets, closed_edges, &[], None)
+    }
+
+    /// Runs the same population phases while settling a caller-selected set of
+    /// due household obligations in the shared economy ledger. The transaction
+    /// and obligation status changes are part of this exact tick's rollback.
+    pub fn execute_population_tick_with_households(
+        &mut self,
+        target_tick: SimInstant,
+        cadence: &LodCadence,
+        travel_budgets: &BTreeMap<NpcId, u64>,
+        closed_edges: &BTreeSet<RouteEdgeId>,
+        settlement_ids: &[u64],
+        settlement_transaction: Option<TransactionId>,
+    ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        if settlement_ids.is_empty() != settlement_transaction.is_none() {
+            return Err(AtomicTickError::Stage(PopulationError::InvalidSettlementBatch));
+        }
         let tick = target_tick.ticks();
         if tick >= (1_u64 << 63) {
             return Err(AtomicTickError::Stage(PopulationError::TickOutOfRange));
@@ -129,7 +150,26 @@ impl SimulationRuntime {
             let (travel, presence) = state.population.advance_travel_and_presence(
                 target_tick, travel_budgets, closed_edges,
             )?;
-            let payload = PopulationTickEvent { tick: target_tick, schedule, travel, presence };
+            let mut goal_choices = Vec::new();
+            for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
+                if let Some(npc) = state.population.npcs.get(owner) {
+                    if let Some(choice) = npc.goals.choose(*owner, target_tick)? {
+                        goal_choices.push((*owner, choice));
+                    }
+                }
+            }
+            let mut settled_obligation_ids = Vec::new();
+            if let Some(transaction_id) = settlement_transaction {
+                let outcome: ApplyOutcome = state.population.households.settle_many(
+                    &mut state.economy.ledger, settlement_ids, target_tick, transaction_id,
+                )?;
+                let _ = outcome;
+                settled_obligation_ids.extend_from_slice(settlement_ids);
+            }
+            let payload = PopulationTickEvent {
+                tick: target_tick, schedule, travel, presence, goal_choices,
+                settled_obligation_ids, household_transaction: settlement_transaction,
+            };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 63) | tick),
                 order: event_order(target_tick, 30, sre_core::EntityId::new(0), 0),
