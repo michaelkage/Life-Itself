@@ -623,6 +623,10 @@ mod tests {
             add_effects: BTreeSet::from(["meal_ready".to_string()]), remove_effects: BTreeSet::new(),
             resource_costs: BTreeMap::from([(ResourceId(1), 1)]), goal_progress_milli: 1_000,
         }).unwrap();
+        state.population.plan_npc_actions(
+            NpcId(50), GoalId(50), &BTreeSet::from(["meal_ready".to_string()]),
+            SimInstant::ZERO, &catalog, 32,
+        ).unwrap();
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
         let options = PopulationTickOptions { action_catalog: Some(&catalog), ..PopulationTickOptions::empty() };
         let (_, started) = runtime.execute_population_tick_with_households(
