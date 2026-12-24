@@ -178,7 +178,7 @@ impl NpcActivityLedger {
     }
 
     fn make_event(
-        &mut self, activity: &NpcActivity, tick: SimInstant, kind: ActivityEventKind, description: String,
+        &mut self, activity: &NpcActivity, tick: SimInstant, kind: ActivityEventKind, description: impl Into<String>,
     ) -> Result<ActivityEvent, ActivityError> {
         if description.trim().is_empty() { return Err(ActivityError::EmptyDescription); }
         let next = self.next_event_id.get(&activity.owner).copied().unwrap_or(1);
@@ -195,7 +195,8 @@ impl NpcActivityLedger {
 
     pub fn follow(&self, owner: NpcId, tick: SimInstant, recent_limit: usize) -> NpcFollowSnapshot {
         let recent_events = self.events(owner).filter(|event| event.tick <= tick)
-            .rev_take(recent_limit);
+            .rev_take(recent_limit)
+            .into_iter().cloned().collect();
         NpcFollowSnapshot {
             owner,
             observed_tick: tick,
