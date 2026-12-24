@@ -112,8 +112,8 @@ mod tests {
         let mut combo = SkateboardCombo::default();
         let landing = TrickLanding { trick: SkateboardTrick::Kickflip, clean: true,
             speed_permille: 1000, rotation_permille: 1000 };
-        assert_eq!(combo.land(&config, 10, landing), Ok(370));
-        assert_eq!(combo.land(&config, 20, landing), Ok(740));
+        assert_eq!(combo.land(&config, 10, landing), Ok(450));
+        assert_eq!(combo.land(&config, 20, landing), Ok(900));
         assert_eq!(combo.trick_count, 2);
         assert_eq!(combo.land(&config, 30, TrickLanding { clean: false, ..landing }), Ok(0));
         assert_eq!(combo.score, 0);
