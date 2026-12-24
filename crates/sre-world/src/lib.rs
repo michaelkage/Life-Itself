@@ -35,8 +35,8 @@ pub use interiors::{
     SubmarineState, SubmarineStatus, VehicleInterior, WaterImpact,
 };
 pub use sandbox::{
-    DirectorCommand, DirectorEvent, DirectorModeState, DirectorWeather, EquipmentPresentation,
-    HandAccessoryKind, Medal, MissionDefinition, MissionObjective, MissionReplayCatalog,
+    DirectorCommand, DirectorEvent, DirectorModeState, DirectorWeather, EquipmentEvent, EquipmentPresentation,
+    HandAccessoryKind, HolsterSide, Medal, MissionDefinition, MissionObjective, MissionReplayCatalog,
     MissionResult, ObjectiveEvidence, PetCommand, PetCompanion, PetEvent, PetMode,
     SandboxError, SandboxEvent, VenueActivitySession, VenueActivityState, VenueEvent,
 };
