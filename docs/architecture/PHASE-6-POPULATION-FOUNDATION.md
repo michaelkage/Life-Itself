@@ -26,7 +26,7 @@ Routine blocks use half-open minute intervals `[start, end)`. Invalid ranges and
 
 A journey must provide a complete, contiguous path and one explicit positive-cost edge per segment. A tick's budget can carry across multiple edges and partial edge progress persists. Closed edges block advancement without fabricating a detour. Travel replay compares both owner budgets and closed-edge inputs.
 
-Presence is synchronized from the travel ledger, including in-transit edge position and progress. The complete live roster is checked; an NPC without a placed location or a journey is rejected rather than assigned an invented location. Presence synchronization cannot be partially applied. The population state stages travel and presence on private copies and publishes both only after both phases succeed.
+Presence is synchronized from the travel ledger, including in-transit edge position and progress. The complete live roster is checked; an NPC without a placed location or a journey is rejected rather than assigned an invented location. Presence synchronization cannot be partially applied. The population state mutates only the private working image supplied by the whole-tick coordinator; travel and presence therefore publish together only after both phases succeed.
 
 ### LOD execution policy
 
