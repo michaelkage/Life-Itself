@@ -793,8 +793,8 @@ impl PopulationState {
         let presence = self.presence.synchronize(tick, &roster, &self.travel)?;
         for update in &travel {
             let Some(journey) = self.travel.journey(update.journey_id) else { continue; };
-            let total = journey.edges.iter().map(|edge| edge.cost_units).sum::<u64>().max(1);
-            let completed = journey.edges.iter().take(journey.edge_index).map(|edge| edge.cost_units).sum::<u64>();
+            let total = journey.edges.iter().fold(0_u64, |sum, edge| sum.saturating_add(edge.cost_units)).max(1);
+            let completed = journey.edges.iter().take(journey.edge_index).fold(0_u64, |sum, edge| sum.saturating_add(edge.cost_units));
             let partial = if journey.edge_index < journey.edges.len() { journey.edge_progress } else { 0 };
             let progress = ((completed.saturating_add(partial) as u128 * 1_000) / total as u128).min(1_000) as u16;
             if self.activities.active(update.owner).is_some() {
@@ -806,6 +806,8 @@ impl PopulationState {
                     self.activities.set_status(update.owner, tick, ActivityStatus::Completed, "travel completed")?;
                 } else if update.status == JourneyStatus::Blocked {
                     self.activities.set_status(update.owner, tick, ActivityStatus::Paused, "travel paused by route closure")?;
+                } else if update.status == JourneyStatus::Travelling {
+                    self.activities.set_status(update.owner, tick, ActivityStatus::Performing, "travel continuing along the planned route")?;
                 }
             }
         }
