@@ -791,6 +791,24 @@ impl PopulationState {
         let roster = self.roster();
         let travel = self.travel.advance(tick, budgets, closed_edges)?;
         let presence = self.presence.synchronize(tick, &roster, &self.travel)?;
+        for update in &travel {
+            let Some(journey) = self.travel.journey(update.journey_id) else { continue; };
+            let total = journey.edges.iter().map(|edge| edge.cost_units).sum::<u64>().max(1);
+            let completed = journey.edges.iter().take(journey.edge_index).map(|edge| edge.cost_units).sum::<u64>();
+            let partial = if journey.edge_index < journey.edges.len() { journey.edge_progress } else { 0 };
+            let progress = ((completed.saturating_add(partial) as u128 * 1_000) / total as u128).min(1_000) as u16;
+            if self.activities.active(update.owner).is_some() {
+                self.activities.advance(
+                    update.owner, tick, progress, Some(update.to),
+                    if update.arrived { "arrived at intended destination" } else if update.status == JourneyStatus::Blocked { "route blocked; holding position" } else { "travelling toward intended destination" },
+                )?;
+                if update.arrived {
+                    self.activities.set_status(update.owner, tick, ActivityStatus::Completed, "travel completed")?;
+                } else if update.status == JourneyStatus::Blocked {
+                    self.activities.set_status(update.owner, tick, ActivityStatus::Paused, "travel paused by route closure")?;
+                }
+            }
+        }
         Ok((travel, presence))
     }
 }
@@ -807,6 +825,7 @@ pub enum PopulationError {
     #[error("household obligation accounts use different currencies")] HouseholdCurrencyMismatch,
     #[error("household settlement batch must contain unique, non-empty IDs")] InvalidSettlementBatch,
     #[error(transparent)] Economy(#[from] sre_economy::EconomyError),
+    #[error(transparent)] Activity(#[from] ActivityError),
     #[error("goal category must not be empty")] EmptyGoalCategory,
     #[error("goal progress and confidence must be in [0, 1000]")] InvalidGoalScale,
     #[error("goal deadline precedes creation")] DeadlineBeforeCreation,
@@ -1042,4 +1061,47 @@ mod tests {
         let restored: PopulationState = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(restored, state);
     }
+
+    #[test]
+    fn purposeful_travel_is_visible_in_the_follow_snapshot_and_has_a_reason() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(1), npc(1, PopulationTier::Full));
+        state.presence.place(NpcPresence {
+            owner: NpcId(1), status: PresenceStatus::AtLocation, location: LocationId(10),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.start_purposeful_travel(journey(), TravelPurpose::Need("buy groceries".into()), true).unwrap();
+        let view = state.follow_npc(NpcId(1), SimInstant::ZERO, 10).unwrap();
+        assert_eq!(view.active_activity.as_ref().unwrap().kind, ActivityKind::VehicleTravel);
+        assert_eq!(view.active_activity.as_ref().unwrap().destination, Some(LocationId(30)));
+        assert_eq!(view.journey.as_ref().unwrap().destination, LocationId(30));
+        assert_eq!(state.travel_purposes.get(&1), Some(&TravelPurpose::Need("buy groceries".into())));
+    }
+
+    #[test]
+    fn pointless_vehicle_travel_without_a_reason_is_rejected() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(1), npc(1, PopulationTier::Full));
+        let result = state.start_purposeful_travel(journey(), TravelPurpose::Need(" ".into()), true);
+        assert!(matches!(result, Err(PopulationError::Activity(ActivityError::MissingTravelPurpose))));
+        assert_eq!(state.travel.journeys().count(), 0);
+        assert!(state.activities.active(NpcId(1)).is_none());
+    }
+
+    #[test]
+    fn follow_snapshot_tracks_vehicle_progress_and_arrival() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(1), npc(1, PopulationTier::Full));
+        state.presence.place(NpcPresence {
+            owner: NpcId(1), status: PresenceStatus::AtLocation, location: LocationId(10),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.start_purposeful_travel(journey(), TravelPurpose::Goal(GoalId(9)), true).unwrap();
+        state.advance_travel_and_presence(SimInstant::from_ticks(1), &BTreeMap::from([(NpcId(1), 12)]), &BTreeSet::new()).unwrap();
+        let view = state.follow_npc(NpcId(1), SimInstant::from_ticks(1), 10).unwrap();
+        assert_eq!(view.active_activity.as_ref().unwrap().status, ActivityStatus::Completed);
+        assert_eq!(view.active_activity.as_ref().unwrap().progress_milli, 1_000);
+        assert_eq!(view.presence.as_ref().unwrap().location, LocationId(30));
+    }
+
 }
