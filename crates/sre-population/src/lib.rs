@@ -699,6 +699,18 @@ impl PopulationState {
         self.schedule_history.insert(tick, schedule.clone());
         Ok(schedule)
     }
+    pub fn apply_social_interactions(
+        &mut self, due_owners: &BTreeSet<NpcId>, interactions: &[SocialInteraction],
+    ) -> Result<Vec<SocialTrustState>, PopulationError> {
+        let roster = self.roster();
+        for item in interactions {
+            if !roster.contains(&item.observer) || !roster.contains(&item.target) {
+                return Err(PopulationError::RosterMismatch);
+            }
+        }
+        let eligible: Vec<_> = interactions.iter().filter(|item| due_owners.contains(&item.observer) && due_owners.contains(&item.target)).cloned().collect();
+        self.social_trust.add_many(&eligible)
+    }
     pub fn execute_routines(
         &mut self, tick: SimInstant, minute: u16, owners: &BTreeSet<NpcId>,
         disruptions: &[RoutineDisruption], outcome_samples: &BTreeMap<u64, u16>,
