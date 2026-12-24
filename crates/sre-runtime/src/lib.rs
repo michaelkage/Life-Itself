@@ -3,7 +3,7 @@
 mod atomic;
 mod transaction;
 
-pub use atomic::{AtomicTickError, AtomicTickRuntime, TickCommit};
+pub use atomic::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
 pub use transaction::{CommitError, TickTransaction, VersionedState};
 
 use sre_core::{SimDuration, SimInstant};
