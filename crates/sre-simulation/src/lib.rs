@@ -218,7 +218,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{GoalBook, HouseholdId, JourneyStatus, LifeStage, LocationId, NpcRecord, NpcPresence, PopulationTier, PresenceStatus, RouteEdge, RouteEdgeId, TravelJourney};
+    use sre_population::{GoalBook, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, RouteEdge, RouteEdgeId, TravelJourney};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -408,6 +408,25 @@ mod tests {
         assert_eq!(runtime.state(), &before);
         assert!(runtime.journal().records().is_empty());
         assert_eq!(runtime.tick(), SimInstant::ZERO);
+    }
+
+    #[test]
+    fn household_settlement_is_part_of_the_population_tick_commit() {
+        let mut state = funded_state();
+        state.population.households.add(HouseholdObligation {
+            id: 901, household: HouseholdId(9), debtor: AccountId(1), creditor: AccountId(2),
+            amount_minor: 400, due_tick: SimInstant::from_ticks(1),
+            description: "rent".into(), status: ObligationStatus::Open, settlement: None,
+        }, &state.economy.ledger).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (_, event) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
+            &BTreeSet::new(), &[901], Some(TransactionId(901)),
+        ).unwrap();
+        assert_eq!(event.settled_obligation_ids, vec![901]);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(1)).unwrap().debit_balance, 9_600);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(2)).unwrap().debit_balance, 400);
+        assert_eq!(runtime.state().population.households.get(901).unwrap().status, ObligationStatus::Settled);
     }
 
     #[test]
