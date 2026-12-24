@@ -516,6 +516,48 @@ mod tests {
         assert_eq!(schedule.owners_due(PopulationSubsystem::Travel).len(), 4);
         assert_eq!(schedule.owners_due(PopulationSubsystem::Decisions), &[NpcId(1), NpcId(2)]);
     }
+    fn household_accounts() -> Ledger {
+        let currency = sre_economy::CurrencyCode::new("USD").unwrap();
+        let mut ledger = Ledger::default();
+        ledger.create_account(sre_economy::LedgerAccount { id: AccountId(1), currency: currency.clone(), debit_balance: 1_000, allow_overdraft: false }).unwrap();
+        ledger.create_account(sre_economy::LedgerAccount { id: AccountId(2), currency: currency.clone(), debit_balance: 0, allow_overdraft: true }).unwrap();
+        ledger.create_account(sre_economy::LedgerAccount { id: AccountId(3), currency, debit_balance: 0, allow_overdraft: true }).unwrap();
+        ledger
+    }
+
+    #[test]
+    fn household_due_obligations_settle_as_one_idempotent_ledger_transaction() {
+        let mut economy = household_accounts();
+        let mut households = HouseholdLedger::default();
+        for (id, amount) in [(11, 250), (12, 150)] {
+            households.add(HouseholdObligation {
+                id, household: HouseholdId(5), debtor: AccountId(1), creditor: AccountId(2),
+                amount_minor: amount, due_tick: SimInstant::from_ticks(3),
+                description: "monthly rent".into(), status: ObligationStatus::Open, settlement: None,
+            }, &economy).unwrap();
+        }
+        assert_eq!(households.settle_many(&mut economy, &[11, 12], SimInstant::from_ticks(3), TransactionId(500)).unwrap(), ApplyOutcome::Applied);
+        assert_eq!(economy.account(AccountId(1)).unwrap().debit_balance, 600);
+        assert_eq!(economy.account(AccountId(2)).unwrap().debit_balance, 400);
+        assert_eq!(households.get(11).unwrap().status, ObligationStatus::Settled);
+        assert_eq!(households.settle_many(&mut economy, &[11, 12], SimInstant::from_ticks(4), TransactionId(500)).unwrap(), ApplyOutcome::Duplicate);
+        assert_eq!(economy.account(AccountId(1)).unwrap().debit_balance, 600);
+    }
+
+    #[test]
+    fn household_settlement_failure_leaves_all_obligations_open() {
+        let mut economy = household_accounts();
+        let mut households = HouseholdLedger::default();
+        households.add(HouseholdObligation {
+            id: 21, household: HouseholdId(5), debtor: AccountId(1), creditor: AccountId(3),
+            amount_minor: 2_000, due_tick: SimInstant::from_ticks(1),
+            description: "unaffordable invoice".into(), status: ObligationStatus::Open, settlement: None,
+        }, &economy).unwrap();
+        assert!(matches!(households.settle_many(&mut economy, &[21], SimInstant::from_ticks(1), TransactionId(501)), Err(PopulationError::Economy(sre_economy::EconomyError::InsufficientFunds(AccountId(1))))));
+        assert_eq!(households.get(21).unwrap().status, ObligationStatus::Open);
+        assert_eq!(economy.account(AccountId(1)).unwrap().debit_balance, 1_000);
+    }
+
     #[test]
     fn population_state_round_trips_with_travel_and_goal_history() {
         let mut state = PopulationState::default();
