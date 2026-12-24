@@ -214,9 +214,26 @@ mod checkpoint_tests {
 }
 
 
+#[cfg(test)]
+mod checkpoint_validation_tests {
+    use super::*;
+    use sre_core::{EntityId, EventId};
+    use sre_domain::EventOrder;
+    use sre_events::{EventJournal, EventRecord, ReplayCursor};
+
     #[test]
     fn checkpoint_rejects_unapplied_events_from_committed_ticks() {
-        let journal = EventJournal::from_records(vec![event(1, 1, 0)]).unwrap();
+        let event = EventRecord {
+            id: EventId::new(1),
+            order: EventOrder {
+                tick: SimInstant::from_ticks(1),
+                phase: 1,
+                source: EntityId::new(1),
+                sequence: 0,
+            },
+            payload: 1_u64,
+        };
+        let journal = EventJournal::from_records(vec![event]).unwrap();
         let result = TickCheckpoint::new(
             SimInstant::from_ticks(1), 1, (), journal, ReplayCursor::at_start(),
         );
@@ -225,3 +242,4 @@ mod checkpoint_tests {
             snapshot_tick: SimInstant::from_ticks(1),
         }));
     }
+}
