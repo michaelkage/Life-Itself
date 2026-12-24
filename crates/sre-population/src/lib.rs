@@ -176,6 +176,87 @@ impl RoutineBook {
 
 /// A recurring activity intent. Outcome uncertainty is supplied explicitly
 /// by the world driver, never sampled inside the population domain.
+/// Observer-specific trust, updated only by explicit interaction evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TrustDirection { Build, Damage }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SocialInteraction {
+    pub id: u64,
+    pub observer: NpcId,
+    pub target: NpcId,
+    pub direction: TrustDirection,
+    pub strength_milli: u16,
+    pub observed_tick: SimInstant,
+    pub context: String,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SocialTrustState {
+    pub observer: NpcId,
+    pub target: NpcId,
+    pub trust_milli: u16,
+    pub interaction_ids: Vec<u64>,
+    pub last_updated_tick: SimInstant,
+}
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SocialTrustLedger {
+    interactions: BTreeMap<u64, SocialInteraction>,
+    priors: BTreeMap<(NpcId, NpcId), u16>,
+}
+impl SocialTrustLedger {
+    pub fn set_prior(&mut self, observer: NpcId, target: NpcId, trust_milli: u16) -> Result<(), PopulationError> {
+        if observer == target || trust_milli > 1_000 || self.interactions.values().any(|item| (item.observer, item.target) == (observer, target)) {
+            return Err(PopulationError::InvalidSocialTrustPrior);
+        }
+        self.priors.insert((observer, target), trust_milli);
+        Ok(())
+    }
+    pub fn add_many(&mut self, items: &[SocialInteraction]) -> Result<Vec<SocialTrustState>, PopulationError> {
+        let mut seen = BTreeSet::new();
+        for item in items {
+            if item.observer == item.target || item.strength_milli > 1_000 || item.context.trim().is_empty()
+                || !seen.insert(item.id) {
+                return Err(PopulationError::InvalidSocialInteraction(item.id));
+            }
+            if let Some(existing) = self.interactions.get(&item.id) {
+                if existing != item { return Err(PopulationError::ConflictingSocialInteraction(item.id)); }
+            }
+        }
+        let mut ordered = items.to_vec();
+        ordered.sort_by_key(|item| (item.observed_tick, item.id));
+        for item in ordered { self.interactions.entry(item.id).or_insert(item); }
+        let pairs: BTreeSet<_> = items.iter().map(|item| (item.observer, item.target)).collect();
+        Ok(pairs.into_iter().map(|(observer, target)| self.get(observer, target)).collect())
+    }
+    pub fn get(&self, observer: NpcId, target: NpcId) -> SocialTrustState {
+        let mut trust = self.priors.get(&(observer, target)).copied().unwrap_or(500);
+        let mut relevant: Vec<_> = self.interactions.values().filter(|item| item.observer == observer && item.target == target).collect();
+        relevant.sort_by_key(|item| (item.observed_tick, item.id));
+        let mut last_updated_tick = SimInstant::ZERO;
+        let mut ids = Vec::with_capacity(relevant.len());
+        for item in relevant {
+            let target_value = if item.direction == TrustDirection::Build { 1_000_i64 } else { 0 };
+            let delta = (target_value - i64::from(trust)) * i64::from(item.strength_milli) / 1_000;
+            trust = (i64::from(trust) + delta).clamp(0, 1_000) as u16;
+            last_updated_tick = item.observed_tick;
+            ids.push(item.id);
+        }
+        SocialTrustState { observer, target, trust_milli: trust, interaction_ids: ids, last_updated_tick }
+    }
+    pub fn trust_at(&self, observer: NpcId, target: NpcId, tick: SimInstant) -> u16 {
+        if observer == target { return 500; }
+        let mut trust = self.priors.get(&(observer, target)).copied().unwrap_or(500);
+        let mut relevant: Vec<_> = self.interactions.values().filter(|item| item.observer == observer && item.target == target && item.observed_tick <= tick).collect();
+        relevant.sort_by_key(|item| (item.observed_tick, item.id));
+        for item in relevant {
+            let target_value = if item.direction == TrustDirection::Build { 1_000_i64 } else { 0 };
+            let delta = (target_value - i64::from(trust)) * i64::from(item.strength_milli) / 1_000;
+            trust = (i64::from(trust) + delta).clamp(0, 1_000) as u16;
+        }
+        trust
+    }
+    pub fn interactions(&self) -> impl Iterator<Item = &SocialInteraction> { self.interactions.values() }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoutineDefinition {
     pub id: u64,
@@ -606,7 +687,7 @@ impl HouseholdLedger {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
+pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub social_trust: SocialTrustLedger, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
 impl PopulationState {
     pub fn roster(&self) -> BTreeSet<NpcId> { self.npcs.values().filter(|npc| npc.alive).map(|npc| npc.id).collect() }
     pub fn schedule(&mut self, tick: SimInstant, cadence: &LodCadence) -> Result<PopulationSchedule, PopulationError> {
@@ -666,6 +747,9 @@ pub enum PopulationError {
     #[error("goal {goal:?} references unknown prerequisite {dependency:?}")] UnknownGoalDependency { goal: GoalId, dependency: GoalId },
     #[error("goal dependency cycle involving {0:?}")] GoalDependencyCycle(GoalId),
     #[error("goal {0:?} is not mutable in its current state")] GoalNotMutable(GoalId),
+    #[error("social trust prior is invalid")] InvalidSocialTrustPrior,
+    #[error("social interaction {0} is invalid")] InvalidSocialInteraction(u64),
+    #[error("social interaction {0} conflicts with existing history")] ConflictingSocialInteraction(u64),
     #[error("routine {0} is invalid")] InvalidRoutine(u64),
     #[error("routine {0} already exists")] DuplicateRoutine(u64),
     #[error("routine disruption {0} is invalid")] InvalidRoutineDisruption(u64),
