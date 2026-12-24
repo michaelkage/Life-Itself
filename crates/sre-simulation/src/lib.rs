@@ -501,7 +501,7 @@ mod tests {
             &BTreeSet::new(), PopulationTickOptions {
                 routine_minute: Some(500), routine_disruptions: &disruptions,
                 routine_samples: Some(&BTreeMap::from([(77, 100)])), social_interactions: &[],
-                settlement_ids: &[], settlement_transaction: None,
+                settlement_ids: &[], settlement_transaction: None, action_catalog: None,
             },
         ).unwrap();
         assert_eq!(event.routine_executions.len(), 1);
