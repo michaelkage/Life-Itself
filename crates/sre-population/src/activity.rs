@@ -180,6 +180,7 @@ impl NpcActivityLedger {
     fn make_event(
         &mut self, activity: &NpcActivity, tick: SimInstant, kind: ActivityEventKind, description: impl Into<String>,
     ) -> Result<ActivityEvent, ActivityError> {
+        let description = description.into();
         if description.trim().is_empty() { return Err(ActivityError::EmptyDescription); }
         let next = self.next_event_id.get(&activity.owner).copied().unwrap_or(1);
         let following = next.checked_add(1).ok_or(ActivityError::EventIdExhausted(activity.owner))?;
