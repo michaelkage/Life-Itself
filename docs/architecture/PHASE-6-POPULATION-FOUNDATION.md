@@ -36,9 +36,15 @@ Each NPC has a Full, Standard, Background or Dormant tier. Cadence is independen
 
 Household obligations are explicit records with a debtor, creditor, integer minor-unit amount, due tick and household identity. A due batch is canonicalized by obligation ID and posted as one balanced transaction through the existing economy ledger. The ledger validates the entire posting batch before balances change; obligation statuses change only after the posting succeeds. Wages, prices, consumption and bills are never inferred from action names.
 
+### Routine resolution and execution history
+
+The routine execution slice is separate from the minimal schedule index so existing schedule consumers remain stable. A routine definition carries intended activity/location, priority, flexibility, and optional fallback. Disruptions are explicit, owner-scoped, time-windowed inputs with fixed-point severity, delay, and optional redirection. The world driver supplies one deterministic outcome sample per due routine; the population layer never draws randomness or invents disruption facts.
+
+Resolution applies the first matching disruption in stable disruption-ID order. Outcomes are on-time, delayed within flexibility, redirected to an explicit alternative/fallback, or missed when delay exceeds flexibility and no fallback exists. Alarm failure and low motivation have explicit minimum delay policies. Routine execution IDs are the composite `(routine_id, tick)` pair, avoiding hash collisions; identical replay returns the original resolution and conflicting replay inputs are rejected. Per-subsystem routine LOD batches select which owners execute while presence remains full-roster.
+
 ## Whole-tick composition
 
-`SimulationRuntime::execute_population_tick` computes the LOD schedule, evaluates due NPC goals, advances travel, synchronizes presence, and appends one typed population event inside `AtomicTickRuntime`. `execute_population_tick_with_households` additionally settles an explicitly selected due-obligation batch through the same economy state. A late failure discards population state, economy balances, obligation statuses and event output together. The population state is included in the versioned simulation checkpoint.
+`SimulationRuntime::execute_population_tick` computes the LOD schedule, evaluates due NPC goals, advances travel, synchronizes presence, and appends one typed population event inside `AtomicTickRuntime`. `execute_population_tick_with_routines` additionally resolves due routine blocks against explicit disruptions and caller-supplied fixed-point outcome samples; the resulting execution history is included in the same population snapshot and event. `execute_population_tick_with_households` additionally settles an explicitly selected due-obligation batch through the same economy state. A late failure discards population state, economy balances, obligation statuses and event output together. The population state is included in the versioned simulation checkpoint.
 
 Population tick events use the reserved high-bit event-ID namespace; population tick values must remain below `2^63`. The host should treat this namespace as reserved for the population composition event.
 
