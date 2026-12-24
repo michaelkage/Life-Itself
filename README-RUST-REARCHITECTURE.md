@@ -6,12 +6,17 @@ This workspace is the foundation for migrating the simulation engine to Rust. Ex
 
 - **sre-core** — stable identifiers, logical time, deterministic random streams.
 - **sre-domain** — entity records and canonical event ordering.
-- **sre-runtime** — tick staging and transaction lifecycle contracts.
-- **sre-persistence** — versioned snapshot envelope primitives.
+- **sre-runtime** — atomic whole-world tick coordinator, staged rollback, canonical journal publication, and revision checks.
+- **sre-persistence** — versioned snapshots and atomic state+journal+replay-cursor checkpoint envelopes.
 - **sre-benchmarks** — Criterion baselines.
 - **sre-gameplay** — player controls, loadout/camera/vehicle intent, and skateboard controls/trick scoring.
 - **sre-economy** — ledger, property/business/market transactions, and dealership orders.
 - **sre-world** — interiors, submarine survival, hospitality, dispatch, NPC combat, director mode, mission replay/medals, pet companions, equipment presentation, and venue sessions.
+- **sre-simulation** — composition root joining economy and world state under one atomic tick and durable checkpoint contract.
+
+## Phase 5 — Whole-tick transactions
+
+The `sre-simulation` facade stages economy and world changes against one working state and publishes state plus the canonical event batch together. Failed late-stage work rolls back earlier domain changes. Versioned checkpoints package state, revision, event journal, and replay cursor. See `docs/architecture/PHASE-5-WHOLE-TICK-TRANSACTIONS.md` for guarantees and remaining storage/reducer integration.
 
 ## Invariants
 
