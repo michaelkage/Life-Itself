@@ -215,6 +215,7 @@ pub struct TravelLedger { journeys: BTreeMap<u64, TravelJourney>, tick_results: 
 impl TravelLedger {
     pub fn start(&mut self, journey: TravelJourney) -> Result<(), PopulationError> {
         journey.validate()?;
+        if journey.status == JourneyStatus::Arrived { return Err(PopulationError::InvalidJourney(journey.id)); }
         if self.journeys.contains_key(&journey.id) { return Err(PopulationError::DuplicateJourney(journey.id)); }
         if self.journeys.values().any(|existing| existing.owner == journey.owner && existing.status != JourneyStatus::Arrived) { return Err(PopulationError::OwnerAlreadyTravelling(journey.owner)); }
         if self.journeys.values().any(|existing| existing.owner == journey.owner && existing.status == JourneyStatus::Arrived && existing.arrived_tick.is_some_and(|at| at > journey.started_tick)) { return Err(PopulationError::JourneyTimeRegression(journey.owner)); }
