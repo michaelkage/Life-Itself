@@ -1,0 +1,376 @@
+//! Deterministic symbolic action planning and multi-tick execution.
+//!
+//! Planning is bounded breadth-first search over canonical fact/resource states.
+//! Execution revalidates preconditions every tick, reserves resources at start,
+//! and publishes effects only at completion. No wall-clock jobs or implicit
+//! world side effects are used.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use thiserror::Error;
+
+use sre_core::SimInstant;
+use crate::{
+    ActivityKind, ActivityPurpose, ActivityStatus, GoalBook, GoalId, NpcActivity,
+    NpcActivityLedger, NpcId, PopulationError,
+};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ActionId(pub u64);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ResourceId(pub u64);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActionDefinition {
+    pub id: ActionId,
+    pub name: String,
+    pub activity: ActivityKind,
+    pub duration_ticks: u32,
+    pub preconditions: BTreeSet<String>,
+    pub add_effects: BTreeSet<String>,
+    pub remove_effects: BTreeSet<String>,
+    pub resource_costs: BTreeMap<ResourceId, u32>,
+    pub goal_progress_milli: u16,
+}
+
+impl ActionDefinition {
+    pub fn validate(&self) -> Result<(), ActionError> {
+        if self.name.trim().is_empty() || self.duration_ticks == 0 || self.goal_progress_milli > 1_000
+            || self.preconditions.iter().any(|fact| fact.trim().is_empty())
+            || self.add_effects.iter().any(|fact| fact.trim().is_empty())
+            || self.remove_effects.iter().any(|fact| fact.trim().is_empty())
+            || self.add_effects.iter().any(|fact| self.remove_effects.contains(fact))
+            || self.resource_costs.values().any(|amount| *amount == 0) {
+            return Err(ActionError::InvalidDefinition(self.id));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActionCatalog { definitions: BTreeMap<ActionId, ActionDefinition> }
+
+impl ActionCatalog {
+    pub fn register(&mut self, definition: ActionDefinition) -> Result<(), ActionError> {
+        definition.validate()?;
+        if self.definitions.contains_key(&definition.id) { return Err(ActionError::DuplicateDefinition(definition.id)); }
+        self.definitions.insert(definition.id, definition);
+        Ok(())
+    }
+    pub fn get(&self, id: ActionId) -> Option<&ActionDefinition> { self.definitions.get(&id) }
+    pub fn iter(&self) -> impl Iterator<Item = &ActionDefinition> { self.definitions.values() }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActionPlan {
+    pub owner: NpcId,
+    pub goal: GoalId,
+    pub actions: Vec<ActionId>,
+    pub planned_at: SimInstant,
+    pub expansions: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ActionEventKind { Planned, Started, Progressed, Interrupted, Completed }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActionEvent {
+    pub id: u64,
+    pub owner: NpcId,
+    pub tick: SimInstant,
+    pub kind: ActionEventKind,
+    pub execution_id: Option<u64>,
+    pub action_id: Option<ActionId>,
+    pub progress_ticks: u32,
+    pub duration_ticks: u32,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActiveAction {
+    pub execution_id: u64,
+    pub owner: NpcId,
+    pub action_id: ActionId,
+    pub goal: GoalId,
+    pub started_tick: SimInstant,
+    pub last_advanced_tick: SimInstant,
+    pub progress_ticks: u32,
+    pub duration_ticks: u32,
+    pub activity_id: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NpcActionState {
+    pub facts: BTreeSet<String>,
+    pub resources: BTreeMap<ResourceId, u32>,
+    pub plan: Option<ActionPlan>,
+    pub active: Option<ActiveAction>,
+    pub completed_executions: BTreeSet<u64>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActionRuntime {
+    npcs: BTreeMap<NpcId, NpcActionState>,
+    events: BTreeMap<(NpcId, u64), ActionEvent>,
+    next_execution_id: u64,
+    next_event_id: BTreeMap<NpcId, u64>,
+}
+
+impl ActionRuntime {
+    pub fn state(&self, owner: NpcId) -> Option<&NpcActionState> { self.npcs.get(&owner) }
+    pub fn events(&self, owner: NpcId) -> impl Iterator<Item = &ActionEvent> {
+        self.events.range((owner, 0)..=(owner, u64::MAX)).map(|(_, event)| event)
+    }
+    pub fn set_initial_state(
+        &mut self, owner: NpcId, facts: BTreeSet<String>, resources: BTreeMap<ResourceId, u32>,
+    ) -> Result<(), ActionError> {
+        if facts.iter().any(|fact| fact.trim().is_empty()) { return Err(ActionError::EmptyFact); }
+        let state = self.npcs.entry(owner).or_default();
+        if state.active.is_some() || state.plan.is_some() { return Err(ActionError::StateInUse(owner)); }
+        state.facts = facts;
+        state.resources = resources;
+        Ok(())
+    }
+
+    /// Finds the shortest action sequence; ties resolve by ascending ActionId.
+    /// Resource availability is simulated during search, not merely checked
+    /// against the first action.
+    pub fn plan(
+        &mut self, owner: NpcId, goal: GoalId, target_facts: &BTreeSet<String>,
+        tick: SimInstant, catalog: &ActionCatalog, expansion_limit: u32,
+    ) -> Result<ActionPlan, ActionError> {
+        if target_facts.is_empty() || target_facts.iter().any(|fact| fact.trim().is_empty()) {
+            return Err(ActionError::InvalidTarget);
+        }
+        if expansion_limit == 0 { return Err(ActionError::ExpansionLimitZero); }
+        let state = self.npcs.entry(owner).or_default();
+        if state.active.is_some() { return Err(ActionError::AlreadyActive(owner)); }
+        let start_facts = state.facts.clone();
+        let start_resources = state.resources.clone();
+        let mut queue = VecDeque::from([(start_facts.clone(), start_resources.clone(), Vec::<ActionId>::new())]);
+        let mut visited = BTreeSet::from([(start_facts, start_resources)]);
+        let mut expansions = 0_u32;
+        let mut found = None;
+        while let Some((facts, resources, path)) = queue.pop_front() {
+            if target_facts.is_subset(&facts) { found = Some(path); break; }
+            if expansions >= expansion_limit { break; }
+            expansions += 1;
+            for definition in catalog.iter() {
+                if !definition.preconditions.is_subset(&facts) { continue; }
+                if definition.resource_costs.iter().any(|(resource, cost)| resources.get(resource).copied().unwrap_or(0) < *cost) { continue; }
+                let mut next_facts = facts.clone();
+                for fact in &definition.remove_effects { next_facts.remove(fact); }
+                next_facts.extend(definition.add_effects.iter().cloned());
+                let mut next_resources = resources.clone();
+                for (resource, cost) in &definition.resource_costs {
+                    let available = next_resources.get(resource).copied().unwrap_or(0);
+                    next_resources.insert(*resource, available - cost);
+                }
+                if visited.insert((next_facts.clone(), next_resources.clone())) {
+                    let mut next_path = path.clone();
+                    next_path.push(definition.id);
+                    queue.push_back((next_facts, next_resources, next_path));
+                }
+            }
+        }
+        let actions = found.ok_or(ActionError::NoPlan { owner, expansions })?;
+        let plan = ActionPlan { owner, goal, actions, planned_at: tick, expansions };
+        self.npcs.get_mut(&owner).expect("state inserted").plan = Some(plan.clone());
+        self.emit(owner, tick, ActionEventKind::Planned, None, None, 0, 0, "deterministic action plan selected")?;
+        Ok(plan)
+    }
+
+    /// Starts exactly the next planned action after live precondition and
+    /// resource checks. Costs are reserved by deducting them immediately;
+    /// interruption refunds them, completion consumes them.
+    pub fn start_next(
+        &mut self, owner: NpcId, tick: SimInstant, catalog: &ActionCatalog,
+        activities: &mut NpcActivityLedger,
+    ) -> Result<Option<ActiveAction>, ActionError> {
+        let state = self.npcs.get(&owner).ok_or(ActionError::UnknownNpc(owner))?;
+        if state.active.is_some() { return Err(ActionError::AlreadyActive(owner)); }
+        let plan = state.plan.clone().ok_or(ActionError::NoPlanStored(owner))?;
+        let Some(action_id) = plan.actions.first().copied() else { return Ok(None); };
+        let definition = catalog.get(action_id).ok_or(ActionError::UnknownAction(action_id))?.clone();
+        if !definition.preconditions.is_subset(&state.facts) { return Err(ActionError::PreconditionsChanged(action_id)); }
+        if definition.resource_costs.iter().any(|(resource, cost)| state.resources.get(resource).copied().unwrap_or(0) < *cost) {
+            return Err(ActionError::InsufficientResources(action_id));
+        }
+        let execution_id = self.next_execution_id.checked_add(1).ok_or(ActionError::ExecutionIdExhausted)?;
+        let activity = NpcActivity {
+            id: execution_id, owner, kind: definition.activity, status: ActivityStatus::Performing,
+            purpose: ActivityPurpose::Goal(plan.goal),
+            started_tick: tick, last_progress_tick: tick, location: None, destination: None,
+            progress_milli: 0, participants: BTreeSet::new(),
+        };
+        activities.begin(activity)?;
+        let state = self.npcs.get_mut(&owner).expect("state exists");
+        for (resource, cost) in &definition.resource_costs {
+            let available = state.resources.get(resource).copied().unwrap_or(0);
+            state.resources.insert(*resource, available - cost);
+        }
+        let active = ActiveAction {
+            execution_id, owner, action_id, goal: plan.goal, started_tick: tick,
+            last_advanced_tick: tick, progress_ticks: 0, duration_ticks: definition.duration_ticks,
+            activity_id: execution_id,
+        };
+        state.active = Some(active.clone());
+        self.next_execution_id = execution_id;
+        self.emit(owner, tick, ActionEventKind::Started, Some(execution_id), Some(action_id), 0, definition.duration_ticks, format!("started {}", definition.name))?;
+        Ok(Some(active))
+    }
+
+    /// Advances one simulation tick. Preconditions are revalidated; no effects
+    /// are applied until the final tick. A failed precondition interrupts and
+    /// refunds reserved costs.
+    pub fn advance(
+        &mut self, owner: NpcId, tick: SimInstant, catalog: &ActionCatalog,
+        activities: &mut NpcActivityLedger, goals: &mut GoalBook,
+    ) -> Result<Option<ActionEvent>, ActionError> {
+        let Some(mut active) = self.npcs.get(&owner).and_then(|state| state.active.clone()) else { return Ok(None); };
+        if tick <= active.last_advanced_tick { return Err(ActionError::TickNotAdvancing(owner)); }
+        let definition = catalog.get(active.action_id).ok_or(ActionError::UnknownAction(active.action_id))?.clone();
+        let state = self.npcs.get(&owner).expect("active state exists");
+        if !definition.preconditions.is_subset(&state.facts) {
+            for (resource, cost) in &definition.resource_costs {
+                let current = self.npcs[&owner].resources.get(resource).copied().unwrap_or(0);
+                self.npcs.get_mut(&owner).expect("state exists").resources.insert(*resource, current.saturating_add(*cost));
+            }
+            self.npcs.get_mut(&owner).expect("state exists").active = None;
+            activities.set_status(owner, tick, ActivityStatus::Interrupted, format!("{} interrupted: preconditions no longer hold", definition.name))?;
+            let event = self.emit(owner, tick, ActionEventKind::Interrupted, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, "live precondition invalidated the action")?;
+            return Ok(Some(event));
+        }
+        active.progress_ticks = active.progress_ticks.saturating_add(1).min(active.duration_ticks);
+        active.last_advanced_tick = tick;
+        let progress = ((u64::from(active.progress_ticks) * 1_000) / u64::from(active.duration_ticks)) as u16;
+        activities.advance(owner, tick, progress, None, format!("{} in progress", definition.name))?;
+        if active.progress_ticks < active.duration_ticks {
+            self.npcs.get_mut(&owner).expect("state exists").active = Some(active.clone());
+            let event = self.emit(owner, tick, ActionEventKind::Progressed, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, format!("{} progressing", definition.name))?;
+            return Ok(Some(event));
+        }
+        let state = self.npcs.get_mut(&owner).expect("state exists");
+        for fact in &definition.remove_effects { state.facts.remove(fact); }
+        state.facts.extend(definition.add_effects.iter().cloned());
+        state.active = None;
+        state.completed_executions.insert(active.execution_id);
+        if let Some(plan) = state.plan.as_mut() {
+            if plan.actions.first() == Some(&active.action_id) { plan.actions.remove(0); }
+        }
+        goals.update_progress(active.goal, definition.goal_progress_milli, None)?;
+        activities.set_status(owner, tick, ActivityStatus::Completed, format!("{} completed", definition.name))?;
+        let event = self.emit(owner, tick, ActionEventKind::Completed, Some(active.execution_id), Some(active.action_id), active.progress_ticks, active.duration_ticks, format!("{} completed; effects committed", definition.name))?;
+        Ok(Some(event))
+    }
+
+    fn emit(
+        &mut self, owner: NpcId, tick: SimInstant, kind: ActionEventKind,
+        execution_id: Option<u64>, action_id: Option<ActionId>, progress_ticks: u32,
+        duration_ticks: u32, description: impl Into<String>,
+    ) -> Result<ActionEvent, ActionError> {
+        let next = self.next_event_id.get(&owner).copied().unwrap_or(1);
+        let following = next.checked_add(1).ok_or(ActionError::EventIdExhausted(owner))?;
+        let description = description.into();
+        if description.trim().is_empty() { return Err(ActionError::EmptyDescription); }
+        let event = ActionEvent { id: next, owner, tick, kind, execution_id, action_id, progress_ticks, duration_ticks, description };
+        self.events.insert((owner, next), event.clone());
+        self.next_event_id.insert(owner, following);
+        Ok(event)
+    }
+}
+
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum ActionError {
+    #[error("action definition {0:?} is invalid")] InvalidDefinition(ActionId),
+    #[error("action definition {0:?} already exists")] DuplicateDefinition(ActionId),
+    #[error("NPC {0:?} action state is in use")] StateInUse(NpcId),
+    #[error("NPC {0:?} has no action state")] UnknownNpc(NpcId),
+    #[error("NPC {0:?} already has an active action")] AlreadyActive(NpcId),
+    #[error("NPC {0:?} has no stored action plan")] NoPlanStored(NpcId),
+    #[error("action {0:?} does not exist")] UnknownAction(ActionId),
+    #[error("no action plan found for NPC {owner:?} after {expansions} expansions")] NoPlan { owner: NpcId, expansions: u32 },
+    #[error("action planning expansion limit must be nonzero")] ExpansionLimitZero,
+    #[error("action planning target facts are invalid")] InvalidTarget,
+    #[error("symbolic fact must not be empty")] EmptyFact,
+    #[error("action {0:?} preconditions changed before start")] PreconditionsChanged(ActionId),
+    #[error("action {0:?} resources are unavailable")] InsufficientResources(ActionId),
+    #[error("action tick did not advance for NPC {0:?}")] TickNotAdvancing(NpcId),
+    #[error("action execution ID space exhausted")] ExecutionIdExhausted,
+    #[error("action event ID space exhausted for NPC {0:?}")] EventIdExhausted(NpcId),
+    #[error("action event description must not be empty")] EmptyDescription,
+    #[error("action {0:?} was already completed")] DuplicateCompletion(u64),
+    #[error("goal update failed: {0}")] Goal(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GoalStatus, NpcGoal};
+
+    fn catalog() -> ActionCatalog {
+        let mut catalog = ActionCatalog::default();
+        catalog.register(ActionDefinition {
+            id: ActionId(1), name: "prepare ingredients".into(), activity: ActivityKind::Custom,
+            duration_ticks: 2, preconditions: BTreeSet::from(["has_food".into()]),
+            add_effects: BTreeSet::from(["meal_ready".into()]), remove_effects: BTreeSet::new(),
+            resource_costs: BTreeMap::from([(ResourceId(1), 1)]), goal_progress_milli: 1_000,
+        }).unwrap();
+        catalog
+    }
+    fn goals() -> GoalBook {
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(1), owner: NpcId(1), category: "eat".into(), priority_milli: 100,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        goals
+    }
+
+    #[test]
+    fn planner_finds_shortest_deterministic_resource_feasible_plan() {
+        let catalog = catalog();
+        let mut runtime = ActionRuntime::default();
+        runtime.set_initial_state(NpcId(1), BTreeSet::from(["has_food".into()]), BTreeMap::from([(ResourceId(1), 1)])).unwrap();
+        let plan = runtime.plan(NpcId(1), GoalId(1), &BTreeSet::from(["meal_ready".into()]), SimInstant::ZERO, &catalog, 32).unwrap();
+        assert_eq!(plan.actions, vec![ActionId(1)]);
+    }
+
+    #[test]
+    fn action_executes_over_multiple_ticks_and_commits_effect_once() {
+        let catalog = catalog();
+        let mut runtime = ActionRuntime::default();
+        runtime.set_initial_state(NpcId(1), BTreeSet::from(["has_food".into()]), BTreeMap::from([(ResourceId(1), 1)])).unwrap();
+        runtime.plan(NpcId(1), GoalId(1), &BTreeSet::from(["meal_ready".into()]), SimInstant::ZERO, &catalog, 32).unwrap();
+        let mut activities = NpcActivityLedger::default();
+        let mut goals = goals();
+        runtime.start_next(NpcId(1), SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
+        runtime.advance(NpcId(1), SimInstant::from_ticks(2), &catalog, &mut activities, &mut goals).unwrap();
+        assert!(!runtime.state(NpcId(1)).unwrap().facts.contains("meal_ready"));
+        runtime.advance(NpcId(1), SimInstant::from_ticks(3), &catalog, &mut activities, &mut goals).unwrap();
+        assert!(runtime.state(NpcId(1)).unwrap().facts.contains("meal_ready"));
+        assert_eq!(goals.get(GoalId(1)).unwrap().status, GoalStatus::Completed);
+        assert_eq!(activities.history(NpcId(1)).count(), 1);
+    }
+
+    #[test]
+    fn invalidated_precondition_interrupts_and_refunds_reserved_resources() {
+        let catalog = catalog();
+        let mut runtime = ActionRuntime::default();
+        runtime.set_initial_state(NpcId(1), BTreeSet::from(["has_food".into()]), BTreeMap::from([(ResourceId(1), 1)])).unwrap();
+        runtime.plan(NpcId(1), GoalId(1), &BTreeSet::from(["meal_ready".into()]), SimInstant::ZERO, &catalog, 32).unwrap();
+        let mut activities = NpcActivityLedger::default();
+        runtime.start_next(NpcId(1), SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
+        runtime.npcs.get_mut(&NpcId(1)).unwrap().facts.clear();
+        let mut goals = goals();
+        runtime.advance(NpcId(1), SimInstant::from_ticks(2), &catalog, &mut activities, &mut goals).unwrap();
+        assert_eq!(runtime.state(NpcId(1)).unwrap().resources.get(&ResourceId(1)), Some(&1));
+        assert_eq!(activities.history(NpcId(1)).next().unwrap().status, ActivityStatus::Interrupted);
+        assert!(!runtime.state(NpcId(1)).unwrap().facts.contains("meal_ready"));
+    }
+}
