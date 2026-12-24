@@ -12,6 +12,8 @@ use thiserror::Error;
 
 pub mod activity;
 pub use activity::*;
+pub mod actions;
+pub use actions::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -690,9 +692,59 @@ impl HouseholdLedger {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub activities: NpcActivityLedger, pub travel_purposes: BTreeMap<u64, TravelPurpose>, pub social_trust: SocialTrustLedger, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
+pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub activities: NpcActivityLedger, pub actions: ActionRuntime, pub travel_purposes: BTreeMap<u64, TravelPurpose>, pub social_trust: SocialTrustLedger, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
 impl PopulationState {
     pub fn roster(&self) -> BTreeSet<NpcId> { self.npcs.values().filter(|npc| npc.alive).map(|npc| npc.id).collect() }
+
+    /// Installs the symbolic world facts and available resources used by the
+    /// deterministic planner. Facts are evidence/state, not scripted tasks.
+    pub fn initialize_npc_action_state(
+        &mut self, owner: NpcId, facts: BTreeSet<String>,
+        resources: BTreeMap<ResourceId, u32>,
+    ) -> Result<(), PopulationError> {
+        if !self.roster().contains(&owner) { return Err(PopulationError::RosterMismatch); }
+        self.actions.set_initial_state(owner, facts, resources)?;
+        Ok(())
+    }
+
+    /// Plans toward a concrete desired world state for an active NPC goal.
+    /// Planning is deterministic and explicitly bounded by expansion_limit.
+    pub fn plan_npc_actions(
+        &mut self, owner: NpcId, goal: GoalId, target_facts: &BTreeSet<String>,
+        tick: SimInstant, catalog: &ActionCatalog, expansion_limit: u32,
+    ) -> Result<ActionPlan, PopulationError> {
+        let record = self.npcs.get(&owner).filter(|npc| npc.alive).ok_or(PopulationError::RosterMismatch)?;
+        let goal_record = record.goals.get(goal).ok_or(PopulationError::UnknownGoal(goal))?;
+        if goal_record.owner != owner || goal_record.status != GoalStatus::Active {
+            return Err(PopulationError::GoalNotMutable(goal));
+        }
+        Ok(self.actions.plan(owner, goal, target_facts, tick, catalog, expansion_limit)?)
+    }
+
+    /// Advances active actions for the Actions LOD batch. A new planned action
+    /// starts only when no action is active; each action then consumes real
+    /// simulation ticks before its effects become visible.
+    pub fn advance_npc_actions(
+        &mut self, tick: SimInstant, due_owners: &BTreeSet<NpcId>,
+        catalog: &ActionCatalog,
+    ) -> Result<Vec<ActionEvent>, PopulationError> {
+        if due_owners.iter().any(|owner| !self.roster().contains(owner)) {
+            return Err(PopulationError::RosterMismatch);
+        }
+        let mut output = Vec::new();
+        for owner in due_owners {
+            let active = self.actions.state(*owner).is_some_and(|state| state.active.is_some());
+            if active {
+                let record = self.npcs.get_mut(owner).ok_or(PopulationError::RosterMismatch)?;
+                if let Some(event) = self.actions.advance(*owner, tick, catalog, &mut self.activities, &mut record.goals)? {
+                    output.push(event);
+                }
+            } else if let Some(active) = self.actions.start_next(*owner, tick, catalog, &mut self.activities)? {
+                output.push(self.actions.events(*owner).find(|event| event.execution_id == Some(active.execution_id) && event.kind == ActionEventKind::Started).cloned().ok_or(PopulationError::ActionEventMissing(active.execution_id))?);
+            }
+        }
+        Ok(output)
+    }
 
     /// Starts travel only when an explicit life goal, need, relationship,
     /// employment, emergency, or player command explains the destination.
@@ -828,6 +880,8 @@ pub enum PopulationError {
     #[error("household settlement batch must contain unique, non-empty IDs")] InvalidSettlementBatch,
     #[error(transparent)] Economy(#[from] sre_economy::EconomyError),
     #[error(transparent)] Activity(#[from] ActivityError),
+    #[error(transparent)] Action(#[from] ActionError),
+    #[error("action execution {0} did not produce its start event")] ActionEventMissing(u64),
     #[error("goal category must not be empty")] EmptyGoalCategory,
     #[error("goal progress and confidence must be in [0, 1000]")] InvalidGoalScale,
     #[error("goal deadline precedes creation")] DeadlineBeforeCreation,
