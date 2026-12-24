@@ -57,6 +57,7 @@ pub struct PopulationTickEvent {
     pub goal_choices: Vec<(NpcId, GoalEvaluation)>,
     pub settled_obligation_ids: Vec<u64>,
     pub household_transaction: Option<TransactionId>,
+    pub routine_executions: Vec<RoutineExecution>,
 }
 
 pub struct SimulationRuntime {
