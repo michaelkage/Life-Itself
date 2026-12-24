@@ -10,3 +10,7 @@ serde.workspace = true
 thiserror.workspace = true
 sre-core = { path = "../sre-core" }
 sre-events = { path = "../sre-events" }
+
+[dev-dependencies]
+postcard.workspace = true
+sre-domain = { path = "../sre-domain" }
