@@ -526,7 +526,7 @@ mod tests {
     fn lod_policy_keeps_presence_synchronized_for_every_tier() {
         let roster = BTreeSet::from([NpcId(1), NpcId(2), NpcId(3), NpcId(4)]);
         let tiers = BTreeMap::from([(NpcId(1), PopulationTier::Full), (NpcId(2), PopulationTier::Standard), (NpcId(3), PopulationTier::Background), (NpcId(4), PopulationTier::Dormant)]);
-        let schedule = PopulationSchedule::build(SimInstant::from_ticks(3), &roster, &tiers, &LodCadence::default()).unwrap();
+        let schedule = PopulationSchedule::build(SimInstant::from_ticks(2), &roster, &tiers, &LodCadence::default()).unwrap();
         assert_eq!(schedule.owners_due(PopulationSubsystem::Presence).len(), 4);
         assert_eq!(schedule.owners_due(PopulationSubsystem::Travel).len(), 4);
         assert_eq!(schedule.owners_due(PopulationSubsystem::Decisions), &[NpcId(1), NpcId(2)]);
