@@ -15,7 +15,7 @@ use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{GoalEvaluation, LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, TravelAdvance};
+use sre_population::{GoalEvaluation, LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -58,6 +58,7 @@ pub struct PopulationTickEvent {
     pub settled_obligation_ids: Vec<u64>,
     pub household_transaction: Option<TransactionId>,
     pub routine_executions: Vec<RoutineExecution>,
+    pub social_trust_updates: Vec<SocialTrustState>,
 }
 
 pub struct SimulationRuntime {
@@ -139,7 +140,7 @@ impl SimulationRuntime {
         settlement_transaction: Option<TransactionId>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
         self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges,
-            settlement_ids, settlement_transaction, None, &[], &BTreeMap::new())
+            settlement_ids, settlement_transaction, None, &[], &BTreeMap::new(), &[])
     }
 
     /// Runs the complete deterministic routine resolution phase using caller-
@@ -153,11 +154,12 @@ impl SimulationRuntime {
         minute_of_day: u16,
         disruptions: &[RoutineDisruption],
         outcome_samples: &BTreeMap<u64, u16>,
+        social_interactions: &[SocialInteraction],
         settlement_ids: &[u64],
         settlement_transaction: Option<TransactionId>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
         self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges,
-            settlement_ids, settlement_transaction, Some(minute_of_day), disruptions, outcome_samples)
+            settlement_ids, settlement_transaction, Some(minute_of_day), disruptions, outcome_samples, social_interactions)
     }
 
     fn execute_population_tick_internal(
@@ -171,6 +173,7 @@ impl SimulationRuntime {
         routine_minute: Option<u16>,
         routine_disruptions: &[RoutineDisruption],
         routine_samples: &BTreeMap<u64, u16>,
+        social_interactions: &[SocialInteraction],
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
         if settlement_ids.is_empty() != settlement_transaction.is_none() {
             return Err(AtomicTickError::Stage(PopulationError::InvalidSettlementBatch));
@@ -193,6 +196,8 @@ impl SimulationRuntime {
                     }
                 }
             }
+            let social_owners = schedule.owners_due(PopulationSubsystem::Social).iter().copied().collect();
+            let social_trust_updates = state.population.apply_social_interactions(&social_owners, social_interactions)?;
             let routine_executions = if let Some(minute) = routine_minute {
                 let routine_owners = schedule.owners_due(PopulationSubsystem::Routines).iter().copied().collect();
                 state.population.execute_routines(target_tick, minute, &routine_owners, routine_disruptions, routine_samples)?
@@ -209,6 +214,7 @@ impl SimulationRuntime {
             let payload = PopulationTickEvent {
                 tick: target_tick, schedule, travel, presence, goal_choices,
                 settled_obligation_ids, household_transaction: settlement_transaction, routine_executions,
+                social_trust_updates,
             };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 63) | tick),
@@ -482,7 +488,7 @@ mod tests {
         }];
         let (_, event) = runtime.execute_population_tick_with_routines(
             SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
-            &BTreeSet::new(), 500, &disruptions, &BTreeMap::from([(77, 100)]), &[], None,
+            &BTreeSet::new(), 500, &disruptions, &BTreeMap::from([(77, 100)]), &[], &[], None,
         ).unwrap();
         assert_eq!(event.routine_executions.len(), 1);
         assert_eq!(event.routine_executions[0].resolution.outcome, RoutineOutcome::Redirected);
