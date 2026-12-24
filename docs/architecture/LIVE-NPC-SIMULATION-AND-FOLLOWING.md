@@ -60,3 +60,21 @@ The presentation layer may choose camera position, framing, animation, and audio
 ## Remaining integration
 
 This Rust increment supplies the activity/evidence ledger, follow snapshot, and purpose-checked travel entry point. It does not yet provide a rendered follow camera, full action planner, vehicle physics/pathfinding adapter, perception/line-of-sight evidence, or a complete action-to-economy/inventory pipeline. Those remain explicit integration work rather than implied functionality.
+
+
+## Deterministic action planning and execution
+
+The population crate now includes an action catalog, bounded deterministic planner, and per-NPC execution runtime.
+
+- Actions declare symbolic preconditions, add/remove effects, resource costs, activity kind, duration in simulation ticks, and goal-progress contribution.
+- Planning uses bounded breadth-first search over canonical fact/resource states. Shortest plans win; equal-cost alternatives resolve by ascending action ID.
+- Resource availability is simulated across the entire candidate plan. The plan is rejected when no resource-feasible sequence reaches the requested target facts within the expansion budget.
+- Starting an action revalidates live preconditions and resources, reserves costs, and creates the corresponding live activity.
+- Every action tick revalidates preconditions. If they no longer hold, the action is interrupted and reserved resources are refunded.
+- Progress is visible in the activity ledger. Symbolic effects and goal progress are applied only when the duration has elapsed; completion is recorded once.
+- The population tick advances action execution only for the Actions LOD batch. Active actions therefore progress in simulation time, not via wall-clock timers.
+- The simulation composition root accepts an immutable action catalog for the tick and records action events inside the same whole-tick transaction. A later stage failure rolls back action progress, effects, resource reservations, goals, and activity evidence with the rest of population state.
+
+The planner does not invent facts, locations, routes, or world effects. A host/gameplay layer must provide the NPC's current symbolic facts and available resources, define valid actions, and connect completed symbolic effects to concrete world/economy/inventory adapters. This increment supplies the deterministic planning/execution core, not a complete human-level planner or Unreal animation/physics implementation.
+
+Routine definitions remain intent/preference inputs only. They do not directly start actions. The action catalog and decision layer must translate needs/goals into plans; the Actions LOD batch advances those plans.
