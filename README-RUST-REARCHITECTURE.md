@@ -36,3 +36,10 @@ The initial Rust population slice introduces dependency-aware NPC goals, non-ove
 Run `cargo fmt --all -- --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo bench -p sre-benchmarks`.
 
 This is not a claim of behavioural parity or a completed engine port. Parity fixtures, whole-world transaction rollback, durable replay orchestration, concrete engine adapters, content/UI, and integration with the existing C++/Python runtime remain migration gates.
+
+
+### Live NPC action execution
+
+The population simulation now includes deterministic bounded action planning and multi-tick execution. Actions validate symbolic preconditions, simulate resource feasibility during planning, reserve costs when started, expose progress through the shared activity/follow ledger, interrupt and refund when live preconditions fail, and apply world-state facts and goal progress only on completion. The simulation composition root advances these actions inside the atomic population tick for the Actions LOD batch and records their evidence in the population tick event. See [Live NPC Simulation and Following](docs/architecture/LIVE-NPC-SIMULATION-AND-FOLLOWING.md).
+
+Routine definitions do not execute jobs or create world effects. They remain intent/preferences until translated into a goal and a validated action plan.
