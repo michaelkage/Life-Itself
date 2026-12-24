@@ -17,8 +17,8 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
-    pub config: GameplayConfig,
-    pub config_revision: u64,
+    config: GameplayConfig,
+    config_revision: u64,
     pub economy: Economy,
     pub world: WorldState,
 }
@@ -32,6 +32,9 @@ impl SimulationState {
             world: WorldState::default(),
         }
     }
+
+    pub fn config(&self) -> &GameplayConfig { &self.config }
+    pub const fn config_revision(&self) -> u64 { self.config_revision }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -157,7 +160,7 @@ mod tests {
         let mut runtime = SimulationRuntime::new(funded_state(), SimInstant::ZERO);
         let result = runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
             let outcome = state.economy.deposit(
-                &state.config, TransactionId(100), AccountId(1), AccountId(2), money(250),
+                state.config(), TransactionId(100), AccountId(1), AccountId(2), money(250),
             ).map_err(|_| "deposit failed")?;
             assert_eq!(outcome, ApplyOutcome::Applied);
             let transaction = state.economy.ledger.transaction(TransactionId(100)).unwrap().clone();
@@ -168,7 +171,7 @@ mod tests {
             });
 
             let pet_event = state.world.pets.get_mut(&7).unwrap()
-                .advance(&state.config, 1)
+                .advance(state.config(), 1)
                 .map_err(|_| "pet update failed")?;
             events.push(EventRecord {
                 id: EventId::new(101),
