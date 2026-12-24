@@ -608,6 +608,10 @@ mod tests {
             id: NpcId(50), household: HouseholdId(50), life_stage: LifeStage::Adult,
             birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
         });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(50), status: PresenceStatus::AtLocation, location: LocationId(50),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
         state.population.initialize_npc_action_state(
             NpcId(50), BTreeSet::from(["has_food".to_string()]),
             BTreeMap::from([(ResourceId(1), 1)]),
