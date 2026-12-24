@@ -99,7 +99,8 @@ mod tests {
     #[test]
     fn phase_four_events_share_the_canonical_world_journal() {
         let mut stream = WorldEventStream::default();
-        let order = order(0);
+        let order = EventOrder { tick: sre_core::SimInstant::from_ticks(12), phase: 3,
+            source: sre_core::EntityId::new(44), sequence: 0 };
         let event = WorldEvent::Sandbox(crate::SandboxEvent::Equipment(
             crate::EquipmentEvent::HolsterChanged {
                 side: crate::HolsterSide::Right,
