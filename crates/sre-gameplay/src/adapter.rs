@@ -6,7 +6,7 @@
 
 use sre_core::EntityId;
 
-use crate::{AirControlIntent, PlayerCameraMode};
+use crate::{AirControlIntent, PlayerCameraMode, SkateboardIntent};
 
 /// Applies normalized simulation air-control intent to an engine rigid body.
 ///
@@ -34,5 +34,18 @@ pub trait PlayerCameraPort {
         &mut self,
         player: EntityId,
         mode: PlayerCameraMode,
+    ) -> Result<(), Self::Error>;
+}
+
+
+/// Sends deterministic skateboard control intent to the engine movement solver.
+/// Trick animation, board collision, grind rails, and physical impulses remain engine-owned.
+pub trait SkateboardPhysicsPort {
+    type Error;
+
+    fn apply_skateboard_intent(
+        &mut self,
+        rider: EntityId,
+        intent: SkateboardIntent,
     ) -> Result<(), Self::Error>;
 }
