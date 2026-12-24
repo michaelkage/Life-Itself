@@ -79,12 +79,8 @@ where
         let mut staged_events = Vec::new();
         stage(&mut working_state, &mut staged_events).map_err(AtomicTickError::Stage)?;
 
-        let mut working_journal = self.journal.clone();
         let mut previous_order: Option<EventOrder> = None;
-        let mut appended = 0usize;
-        let mut duplicates = 0usize;
-
-        for event in staged_events {
+        for event in &staged_events {
             if event.order.tick != target_tick {
                 return Err(AtomicTickError::EventTickMismatch {
                     expected: target_tick,
@@ -101,14 +97,13 @@ where
                 }
             }
             previous_order = Some(event.order);
-            match working_journal.append(event).map_err(AtomicTickError::Journal)? {
-                AppendOutcome::Appended { .. } => appended += 1,
-                AppendOutcome::Duplicate { .. } => duplicates += 1,
-            }
         }
 
+        let outcomes = self.journal.append_batch(staged_events).map_err(AtomicTickError::Journal)?;
+        let appended = outcomes.iter().filter(|outcome| matches!(outcome, AppendOutcome::Appended { .. })).count();
+        let duplicates = outcomes.len() - appended;
+
         self.state = working_state;
-        self.journal = working_journal;
         self.tick = target_tick;
         self.revision = next_revision;
 
