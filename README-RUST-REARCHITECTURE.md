@@ -12,11 +12,16 @@ This workspace is the foundation for migrating the simulation engine to Rust. Ex
 - **sre-gameplay** — player controls, loadout/camera/vehicle intent, and skateboard controls/trick scoring.
 - **sre-economy** — ledger, property/business/market transactions, and dealership orders.
 - **sre-world** — interiors, submarine survival, hospitality, dispatch, NPC combat, director mode, mission replay/medals, pet companions, equipment presentation, and venue sessions.
-- **sre-simulation** — composition root joining economy and world state under one atomic tick and durable checkpoint contract.
+- **sre-population** — deterministic NPC goals/routines, explicit route travel, synchronized presence, per-subsystem LOD cadence, and household obligation settlement.
+- **sre-simulation** — composition root joining economy, world, and population state under one atomic tick and durable checkpoint contract.
 
 ## Phase 5 — Whole-tick transactions
 
 The `sre-simulation` facade stages economy and world changes against one working state and publishes state plus the canonical event batch together. Failed late-stage work rolls back earlier domain changes. Versioned checkpoints package state, revision, event journal, and replay cursor. See `docs/architecture/PHASE-5-WHOLE-TICK-TRANSACTIONS.md` for guarantees and remaining storage/reducer integration.
+
+## Phase 6 — NPC population foundation
+
+The initial Rust population slice introduces dependency-aware NPC goals, non-overlapping routine blocks, explicit route-edge journeys, full-roster presence synchronization, subsystem-specific LOD batches, and atomic household obligation settlement. Population decisions, travel, presence and selected household settlements can be committed with the economy ledger in one whole-tick transaction and checkpoint. See `docs/architecture/PHASE-6-POPULATION-FOUNDATION.md` for exact guarantees and the remaining port boundary. This is a foundation milestone, not full NPC autonomy or generational simulation parity.
 
 ## Invariants
 
