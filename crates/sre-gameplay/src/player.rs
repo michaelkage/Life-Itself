@@ -20,6 +20,39 @@ pub fn resolve_stance(config: &GameplayConfig, requested: PlayerStance) -> Playe
     }
 }
 
+
+/// Fixed-point movement, collision, and weapon-handling modifiers for a stance.
+/// Values are per-mille: 1000 means 1.0x the standing baseline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StanceModifiers {
+    pub movement_speed_permille: u16,
+    pub hitbox_height_permille: u16,
+    pub weapon_sway_permille: u16,
+}
+
+/// Returns deterministic stance modifiers after applying the prone feature gate.
+pub fn stance_modifiers(config: &GameplayConfig, requested: PlayerStance) -> (PlayerStance, StanceModifiers) {
+    let stance = resolve_stance(config, requested);
+    let modifiers = match stance {
+        PlayerStance::Standing => StanceModifiers {
+            movement_speed_permille: 1000,
+            hitbox_height_permille: 1000,
+            weapon_sway_permille: 1000,
+        },
+        PlayerStance::Crouched => StanceModifiers {
+            movement_speed_permille: 650,
+            hitbox_height_permille: 750,
+            weapon_sway_permille: 850,
+        },
+        PlayerStance::Prone => StanceModifiers {
+            movement_speed_permille: 350,
+            hitbox_height_permille: 450,
+            weapon_sway_permille: 650,
+        },
+    };
+    (stance, modifiers)
+}
+
 /// Input edge/level information for deterministic sprint state updates.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SprintInput {
