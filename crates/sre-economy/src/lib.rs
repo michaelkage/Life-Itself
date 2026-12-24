@@ -174,6 +174,13 @@ pub struct VehicleOffer {
 pub enum DeliveryLocation { Garage, Marina, Hangar }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BrowserSnapshot {
+    pub properties: Vec<PropertyListing>,
+    pub vehicles: Vec<VehicleOffer>,
+    pub instruments: Vec<MarketInstrument>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct VehicleOrder {
     pub transaction: TransactionId,
     pub buyer: u64,
@@ -208,6 +215,8 @@ pub struct Economy {
     vehicle_orders: BTreeMap<TransactionId, VehicleOrder>,
     holdings: BTreeMap<(u64, AssetId), u64>,
     completed_actions: BTreeSet<TransactionId>,
+    market_updates: BTreeMap<TransactionId, (AssetId, u64, i32)>,
+    market_epoch: u64,
 }
 
 #[derive(Debug, Error, Eq, PartialEq)]
@@ -248,6 +257,10 @@ pub enum EconomyError {
     InvalidUnitCount,
     #[error("arithmetic overflow")]
     ArithmeticOverflow,
+    #[error("market epoch must advance monotonically")]
+    MarketEpochRegression,
+    #[error("basis-point movement must be between -10000 and 100000")]
+    InvalidMarketMovement,
 }
 
 impl Economy {
@@ -405,6 +418,45 @@ impl Economy {
         Ok(outcome)
     }
 
+    /// Apply a deterministic market movement supplied by the simulation's
+    /// market model. The event ID makes replay idempotent; the epoch prevents
+    /// stale market ticks from overwriting newer prices.
+    pub fn apply_market_movement(
+        &mut self, config: &GameplayConfig, event: TransactionId,
+        instrument_id: AssetId, epoch: u64, basis_points: i32,
+    ) -> Result<ApplyOutcome, EconomyError> {
+        if !config.enable_stock_market { return Err(EconomyError::FeatureDisabled("stock market")); }
+        let incoming = (instrument_id, epoch, basis_points);
+        if let Some(existing) = self.market_updates.get(&event) {
+            return if *existing == incoming { Ok(ApplyOutcome::Duplicate) }
+            else { Err(EconomyError::ConflictingTransaction(event)) };
+        }
+        if epoch <= self.market_epoch { return Err(EconomyError::MarketEpochRegression); }
+        if !(-10_000..=100_000).contains(&basis_points) {
+            return Err(EconomyError::InvalidMarketMovement);
+        }
+        let instrument = self.instruments.get_mut(&instrument_id).ok_or(EconomyError::UnknownAsset(instrument_id))?;
+        let scaled = i128::from(instrument.price.minor_units)
+            .checked_mul(i128::from(10_000_i32 + basis_points))
+            .ok_or(EconomyError::ArithmeticOverflow)?;
+        let next = (scaled / 10_000).max(1);
+        instrument.price.minor_units = i64::try_from(next).map_err(|_| EconomyError::ArithmeticOverflow)?;
+        self.market_epoch = epoch;
+        self.market_updates.insert(event, incoming);
+        Ok(ApplyOutcome::Applied)
+    }
+
+    /// Browser-facing data is a read-only projection; it never performs
+    /// purchases or reaches external networks from the deterministic core.
+    pub fn browser_snapshot(&self, config: &GameplayConfig) -> Result<BrowserSnapshot, EconomyError> {
+        if !config.enable_in_game_browser { return Err(EconomyError::FeatureDisabled("in-game browser")); }
+        Ok(BrowserSnapshot {
+            properties: self.properties.values().filter(|item| item.available).cloned().collect(),
+            vehicles: self.vehicle_offers.values().filter(|item| item.available).cloned().collect(),
+            instruments: self.instruments.values().cloned().collect(),
+        })
+    }
+
     pub fn property_owner(&self, id: AssetId) -> Option<&OwnedProperty> { self.property_owners.get(&id) }
     pub fn vehicle_order(&self, id: TransactionId) -> Option<&VehicleOrder> { self.vehicle_orders.get(&id) }
     pub fn holding(&self, owner: u64, instrument: AssetId) -> u64 {
@@ -503,6 +555,28 @@ mod tests {
         e.trade_stock(&GameplayConfig::default(), TransactionId(40), 7, AccountId(1), AccountId(2), AssetId(40), 25, true).unwrap();
         assert_eq!(e.holding(7, AssetId(40)), 25);
         assert_eq!(e.ledger.account(AccountId(1)).unwrap().debit_balance, 97_500);
+    }
+
+    #[test]
+    fn market_movement_is_deterministic_epoch_ordered_and_idempotent() {
+        let mut e = funded_economy();
+        e.add_instrument(MarketInstrument { id: AssetId(41), symbol: "SRE".into(), price: money(10_000), outstanding_units: 500_000 }).unwrap();
+        let cfg = GameplayConfig::default();
+        assert_eq!(e.apply_market_movement(&cfg, TransactionId(91), AssetId(41), 1, 1250).unwrap(), ApplyOutcome::Applied);
+        assert_eq!(e.market_instrument(AssetId(41)).unwrap().price.minor_units(), 11_250);
+        assert_eq!(e.apply_market_movement(&cfg, TransactionId(91), AssetId(41), 1, 1250).unwrap(), ApplyOutcome::Duplicate);
+        assert_eq!(e.apply_market_movement(&cfg, TransactionId(92), AssetId(41), 1, -500), Err(EconomyError::MarketEpochRegression));
+    }
+
+    #[test]
+    fn browser_snapshot_is_read_only_and_feature_gated() {
+        let mut e = funded_economy();
+        e.add_property(PropertyListing { id: AssetId(50), price: money(500), available: true }).unwrap();
+        let snapshot = e.browser_snapshot(&GameplayConfig::default()).unwrap();
+        assert_eq!(snapshot.properties.len(), 1);
+        let mut config = GameplayConfig::default();
+        config.enable_in_game_browser = false;
+        assert_eq!(e.browser_snapshot(&config), Err(EconomyError::FeatureDisabled("in-game browser")));
     }
 
     #[test]
