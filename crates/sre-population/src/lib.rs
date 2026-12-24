@@ -246,7 +246,7 @@ pub enum PresenceStatus { AtLocation, Travelling, Blocked, Unreachable }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NpcPresence { pub owner: NpcId, pub status: PresenceStatus, pub location: LocationId, pub journey_id: Option<u64>, pub edge_id: Option<RouteEdgeId>, pub edge_progress: u64, pub updated_tick: SimInstant }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PresenceLedger { records: BTreeMap<NpcId, NpcPresence>, sync_ticks: BTreeMap<SimInstant, (Vec<(NpcId, u64, JourneyStatus, usize, u64)>, Vec<NpcPresence>)> }
+pub struct PresenceLedger { records: BTreeMap<NpcId, NpcPresence>, sync_ticks: BTreeMap<SimInstant, (Vec<NpcId>, Vec<(NpcId, u64, JourneyStatus, usize, u64)>, Vec<NpcPresence>)> }
 impl PresenceLedger {
     pub fn place(&mut self, record: NpcPresence) -> Result<(), PopulationError> {
         if let Some(previous) = self.records.get(&record.owner) {
@@ -258,14 +258,22 @@ impl PresenceLedger {
     pub fn get(&self, owner: NpcId) -> Option<&NpcPresence> { self.records.get(&owner) }
     pub fn at_location(&self, location: LocationId) -> Vec<NpcId> { self.records.values().filter(|item| item.status == PresenceStatus::AtLocation && item.location == location).map(|item| item.owner).collect() }
     pub fn synchronize(&mut self, tick: SimInstant, roster: &BTreeSet<NpcId>, travel: &TravelLedger) -> Result<Vec<NpcPresence>, PopulationError> {
+        let roster_signature: Vec<_> = roster.iter().copied().collect();
         let signature: Vec<_> = travel.journeys().map(|j| (j.owner, j.id, j.status, j.edge_index, j.edge_progress)).collect();
-        if let Some((prior_signature, prior)) = self.sync_ticks.get(&tick) { return if prior_signature == &signature { Ok(prior.clone()) } else { Err(PopulationError::ConflictingPresenceReplay(tick)) }; }
+        if let Some((prior_roster, prior_signature, prior)) = self.sync_ticks.get(&tick) {
+            return if prior_roster == &roster_signature && prior_signature == &signature { Ok(prior.clone()) } else { Err(PopulationError::ConflictingPresenceReplay(tick)) };
+        }
         if self.sync_ticks.keys().next_back().is_some_and(|last| tick <= *last) { return Err(PopulationError::TickRegression); }
         if self.records.keys().any(|owner| !roster.contains(owner)) { return Err(PopulationError::RosterMismatch); }
         let mut latest: BTreeMap<NpcId, &TravelJourney> = BTreeMap::new();
         for journey in travel.journeys() {
             let replace = latest.get(&journey.owner).is_none_or(|previous| (journey.started_tick, journey.id) > (previous.started_tick, previous.id));
             if replace { latest.insert(journey.owner, journey); }
+        }
+        for owner in roster {
+            if !self.records.contains_key(owner) && !latest.contains_key(owner) {
+                return Err(PopulationError::MissingInitialPresence(*owner));
+            }
         }
         let mut updates = Vec::new();
         for (owner, journey) in latest {
@@ -286,7 +294,7 @@ impl PresenceLedger {
         }
         updates.sort_by_key(|record| record.owner);
         for update in &updates { self.records.insert(update.owner, update.clone()); }
-        self.sync_ticks.insert(tick, (signature, updates.clone()));
+        self.sync_ticks.insert(tick, (roster_signature, signature, updates.clone()));
         Ok(updates)
     }
 }
@@ -369,9 +377,11 @@ impl HouseholdLedger {
     ) -> Result<ApplyOutcome, PopulationError> {
         let unique: BTreeSet<_> = ids.iter().copied().collect();
         if unique.len() != ids.len() || ids.is_empty() { return Err(PopulationError::InvalidSettlementBatch); }
+        let mut ordered_ids = ids.to_vec();
+        ordered_ids.sort_unstable();
         let mut obligations = Vec::with_capacity(ids.len());
         let mut postings = Vec::with_capacity(ids.len() * 2);
-        for id in ids {
+        for id in &ordered_ids {
             let item = self.obligations.get(id).ok_or(PopulationError::UnknownHouseholdObligation(*id))?;
             if item.status == ObligationStatus::Settled { continue; }
             if tick < item.due_tick { return Err(PopulationError::HouseholdObligationNotDue(*id)); }
@@ -409,8 +419,12 @@ impl PopulationState {
     }
     pub fn advance_travel_and_presence(&mut self, tick: SimInstant, budgets: &BTreeMap<NpcId, u64>, closed_edges: &BTreeSet<RouteEdgeId>) -> Result<(Vec<TravelAdvance>, Vec<NpcPresence>), PopulationError> {
         let roster = self.roster();
-        let travel = self.travel.advance(tick, budgets, closed_edges)?;
-        let presence = self.presence.synchronize(tick, &roster, &self.travel)?;
+        let mut staged_travel = self.travel.clone();
+        let mut staged_presence = self.presence.clone();
+        let travel = staged_travel.advance(tick, budgets, closed_edges)?;
+        let presence = staged_presence.synchronize(tick, &roster, &staged_travel)?;
+        self.travel = staged_travel;
+        self.presence = staged_presence;
         Ok((travel, presence))
     }
 }
@@ -447,6 +461,7 @@ pub enum PopulationError {
     #[error("travel tick replay conflicts at {0:?}")] ConflictingTravelReplay(SimInstant),
     #[error("presence tick replay conflicts at {0:?}")] ConflictingPresenceReplay(SimInstant),
     #[error("initial presence for NPC {0:?} is invalid")] InvalidInitialPresence(NpcId),
+    #[error("NPC {0:?} has no authoritative initial presence")] MissingInitialPresence(NpcId),
     #[error("presence conflicts with journey for NPC {0:?}")] PresenceJourneyConflict(NpcId),
     #[error("population roster and tier map do not match")] RosterMismatch,
     #[error("population schedule replay conflicts at tick {0:?}")] ConflictingScheduleReplay(SimInstant),
