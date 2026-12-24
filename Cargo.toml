@@ -9,6 +9,7 @@ members = [
     "crates/sre-runtime",
     "crates/sre-persistence",
     "crates/sre-benchmarks",
+    "crates/sre-economy",
 ]
 
 [workspace.package]
