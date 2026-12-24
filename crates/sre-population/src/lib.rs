@@ -1,0 +1,444 @@
+//! Deterministic NPC population state and cross-LOD execution primitives.
+//!
+//! This crate owns symbolic life state: goals, routines, travel, presence and
+//! population execution policy. Rendering, navigation and physical movement are
+//! supplied by host adapters; no location or route is inferred here.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use sre_core::{EntityId, SimInstant};
+use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NpcId(pub u64);
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GoalId(pub u64);
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct HouseholdId(pub u64);
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LocationId(pub u64);
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RouteEdgeId(pub u64);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum LifeStage { Infant, Child, Adolescent, YoungAdult, Adult, Senior }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PopulationTier { Full, Standard, Background, Dormant }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum GoalStatus { Active, Completed, Failed, Abandoned, Blocked }
+impl GoalStatus {
+    fn terminal(self) -> bool { matches!(self, Self::Completed | Self::Failed | Self::Abandoned) }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NpcGoal {
+    pub id: GoalId,
+    pub owner: NpcId,
+    pub category: String,
+    pub priority_milli: u32,
+    pub created_tick: SimInstant,
+    pub review_tick: SimInstant,
+    pub deadline_tick: Option<SimInstant>,
+    pub progress_milli: u16,
+    pub confidence_milli: u16,
+    pub dependencies: Vec<GoalId>,
+    pub related_entities: Vec<EntityId>,
+    pub status: GoalStatus,
+}
+impl NpcGoal {
+    pub fn validate(&self) -> Result<(), PopulationError> {
+        if self.category.trim().is_empty() { return Err(PopulationError::EmptyGoalCategory); }
+        if self.progress_milli > 1_000 || self.confidence_milli > 1_000 { return Err(PopulationError::InvalidGoalScale); }
+        if self.deadline_tick.is_some_and(|deadline| deadline < self.created_tick) { return Err(PopulationError::DeadlineBeforeCreation); }
+        if self.dependencies.contains(&self.id) { return Err(PopulationError::SelfDependentGoal(self.id)); }
+        let unique: BTreeSet<_> = self.dependencies.iter().copied().collect();
+        if unique.len() != self.dependencies.len() { return Err(PopulationError::DuplicateGoalDependency(self.id)); }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GoalEvaluation { pub goal_id: GoalId, pub actionable: bool, pub score_milli: u64, pub reason: GoalBlockReason }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum GoalBlockReason { Ready, NotActive, WaitingForPrerequisite, PrerequisiteFailed }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GoalBook { goals: BTreeMap<GoalId, NpcGoal> }
+impl GoalBook {
+    pub fn add(&mut self, goal: NpcGoal) -> Result<(), PopulationError> {
+        goal.validate()?;
+        let id = goal.id;
+        if self.goals.contains_key(&id) { return Err(PopulationError::DuplicateGoal(id)); }
+        self.goals.insert(id, goal);
+        if let Err(error) = self.validate_graph() { self.goals.remove(&id); return Err(error); }
+        Ok(())
+    }
+    fn validate_graph(&self) -> Result<(), PopulationError> {
+        for goal in self.goals.values() {
+            for dependency in &goal.dependencies {
+                if !self.goals.contains_key(dependency) { return Err(PopulationError::UnknownGoalDependency { goal: goal.id, dependency: *dependency }); }
+            }
+        }
+        fn visit(id: GoalId, goals: &BTreeMap<GoalId, NpcGoal>, visiting: &mut BTreeSet<GoalId>, visited: &mut BTreeSet<GoalId>) -> Result<(), PopulationError> {
+            if visiting.contains(&id) { return Err(PopulationError::GoalDependencyCycle(id)); }
+            if visited.contains(&id) { return Ok(()); }
+            visiting.insert(id);
+            for dependency in &goals[&id].dependencies { visit(*dependency, goals, visiting, visited)?; }
+            visiting.remove(&id);
+            visited.insert(id);
+            Ok(())
+        }
+        let mut visiting = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        for id in self.goals.keys() { visit(*id, &self.goals, &mut visiting, &mut visited)?; }
+        Ok(())
+    }
+    pub fn get(&self, id: GoalId) -> Option<&NpcGoal> { self.goals.get(&id) }
+    pub fn get_mut(&mut self, id: GoalId) -> Option<&mut NpcGoal> { self.goals.get_mut(&id) }
+    pub fn iter(&self) -> impl Iterator<Item = &NpcGoal> { self.goals.values() }
+    pub fn evaluate(&self, id: GoalId, tick: SimInstant, experience_adjustment_milli: i16) -> Result<GoalEvaluation, PopulationError> {
+        let goal = self.goals.get(&id).ok_or(PopulationError::UnknownGoal(id))?;
+        if goal.status != GoalStatus::Active { return Ok(GoalEvaluation { goal_id: id, actionable: false, score_milli: 0, reason: GoalBlockReason::NotActive }); }
+        let mut waiting = false;
+        for dependency in &goal.dependencies {
+            let dep = self.goals.get(dependency).ok_or(PopulationError::UnknownGoalDependency { goal: id, dependency: *dependency })?;
+            if matches!(dep.status, GoalStatus::Failed | GoalStatus::Abandoned | GoalStatus::Blocked) {
+                return Ok(GoalEvaluation { goal_id: id, actionable: false, score_milli: 0, reason: GoalBlockReason::PrerequisiteFailed });
+            }
+            waiting |= dep.status != GoalStatus::Completed;
+        }
+        if waiting { return Ok(GoalEvaluation { goal_id: id, actionable: false, score_milli: 0, reason: GoalBlockReason::WaitingForPrerequisite }); }
+        let urgency = if let Some(deadline) = goal.deadline_tick {
+            let horizon = deadline.ticks().saturating_sub(goal.created_tick.ticks()).max(1);
+            let elapsed = tick.ticks().saturating_sub(goal.created_tick.ticks()).min(horizon);
+            1_000_u64 + 1_000_u64.saturating_mul(elapsed) / horizon
+        } else { 1_000 };
+        let confidence = 500_u64 + u64::from(goal.confidence_milli) / 2;
+        let progress = 1_000_u64 - u64::from(goal.progress_milli) / 4;
+        let adjustment = (1_000_i64 + i64::from(experience_adjustment_milli)).clamp(750, 1_250) as u64;
+        let score = u64::from(goal.priority_milli).saturating_mul(confidence).saturating_mul(urgency).saturating_mul(progress).saturating_mul(adjustment) / 1_000_000_000_000_u64;
+        Ok(GoalEvaluation { goal_id: id, actionable: true, score_milli: score, reason: GoalBlockReason::Ready })
+    }
+    pub fn choose(&self, owner: NpcId, tick: SimInstant) -> Result<Option<GoalEvaluation>, PopulationError> {
+        let mut best: Option<GoalEvaluation> = None;
+        for goal in self.goals.values().filter(|goal| goal.owner == owner) {
+            let candidate = self.evaluate(goal.id, tick, 0)?;
+            if candidate.actionable && best.is_none_or(|current| candidate.score_milli > current.score_milli || (candidate.score_milli == current.score_milli && candidate.goal_id < current.goal_id)) { best = Some(candidate); }
+        }
+        Ok(best)
+    }
+    pub fn update_progress(&mut self, id: GoalId, progress_milli: u16, confidence_milli: Option<u16>) -> Result<(), PopulationError> {
+        if progress_milli > 1_000 || confidence_milli.is_some_and(|value| value > 1_000) { return Err(PopulationError::InvalidGoalScale); }
+        let goal = self.goals.get_mut(&id).ok_or(PopulationError::UnknownGoal(id))?;
+        if goal.status.terminal() || goal.status == GoalStatus::Blocked { return Err(PopulationError::GoalNotMutable(id)); }
+        goal.progress_milli = progress_milli;
+        if let Some(value) = confidence_milli { goal.confidence_milli = value; }
+        if progress_milli == 1_000 { goal.status = GoalStatus::Completed; }
+        Ok(())
+    }
+    pub fn set_status(&mut self, id: GoalId, status: GoalStatus) -> Result<(), PopulationError> {
+        let goal = self.goals.get_mut(&id).ok_or(PopulationError::UnknownGoal(id))?;
+        if goal.status.terminal() || status == GoalStatus::Blocked { return Err(PopulationError::GoalNotMutable(id)); }
+        goal.status = status;
+        if status == GoalStatus::Completed { goal.progress_milli = 1_000; }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoutineBlock { pub id: u64, pub owner: NpcId, pub start_minute: u16, pub end_minute: u16, pub activity: String, pub location: Option<LocationId> }
+impl RoutineBlock {
+    fn validate(&self) -> Result<(), PopulationError> {
+        if self.start_minute >= self.end_minute || self.end_minute > 1_440 || self.activity.trim().is_empty() { return Err(PopulationError::InvalidRoutine(self.id)); }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoutineBook { blocks: BTreeMap<u64, RoutineBlock> }
+impl RoutineBook {
+    pub fn add(&mut self, block: RoutineBlock) -> Result<(), PopulationError> {
+        block.validate()?;
+        if self.blocks.contains_key(&block.id) { return Err(PopulationError::DuplicateRoutine(block.id)); }
+        if self.blocks.values().any(|existing| existing.owner == block.owner && existing.start_minute < block.end_minute && block.start_minute < existing.end_minute) { return Err(PopulationError::OverlappingRoutine(block.owner)); }
+        self.blocks.insert(block.id, block);
+        Ok(())
+    }
+    pub fn active_at(&self, owner: NpcId, minute: u16) -> Option<&RoutineBlock> {
+        self.blocks.values().find(|block| block.owner == owner && block.start_minute <= minute && minute < block.end_minute)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NpcRecord { pub id: NpcId, pub household: HouseholdId, pub life_stage: LifeStage, pub birth_tick: SimInstant, pub alive: bool, pub tier: PopulationTier, pub goals: GoalBook }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RouteEdge { pub id: RouteEdgeId, pub from: LocationId, pub to: LocationId, pub cost_units: u64 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum JourneyStatus { Travelling, Blocked, Unreachable, Arrived }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TravelJourney {
+    pub id: u64, pub owner: NpcId, pub origin: LocationId, pub destination: LocationId,
+    pub path: Vec<LocationId>, pub edges: Vec<RouteEdge>, pub edge_index: usize,
+    pub edge_progress: u64, pub started_tick: SimInstant, pub arrived_tick: Option<SimInstant>, pub status: JourneyStatus,
+}
+impl TravelJourney {
+    pub fn validate(&self) -> Result<(), PopulationError> {
+        if self.path.len() < 2 || self.edges.len() + 1 != self.path.len() || self.path.first() != Some(&self.origin) || self.path.last() != Some(&self.destination) { return Err(PopulationError::InvalidJourney(self.id)); }
+        for (index, edge) in self.edges.iter().enumerate() {
+            if edge.from != self.path[index] || edge.to != self.path[index + 1] || edge.cost_units == 0 { return Err(PopulationError::InvalidJourney(self.id)); }
+        }
+        if self.edge_index > self.edges.len() || (self.edge_index < self.edges.len() && self.edge_progress >= self.edges[self.edge_index].cost_units) { return Err(PopulationError::InvalidJourney(self.id)); }
+        if self.status == JourneyStatus::Arrived && (self.edge_index != self.edges.len() || self.arrived_tick.is_none()) { return Err(PopulationError::InvalidJourney(self.id)); }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TravelAdvance { pub journey_id: u64, pub owner: NpcId, pub from: LocationId, pub to: LocationId, pub budget_used: u64, pub arrived: bool, pub status: JourneyStatus }
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TravelLedger { journeys: BTreeMap<u64, TravelJourney>, tick_results: BTreeMap<SimInstant, (Vec<(NpcId, u64)>, Vec<RouteEdgeId>, Vec<TravelAdvance>)> }
+impl TravelLedger {
+    pub fn start(&mut self, journey: TravelJourney) -> Result<(), PopulationError> {
+        journey.validate()?;
+        if self.journeys.contains_key(&journey.id) { return Err(PopulationError::DuplicateJourney(journey.id)); }
+        if self.journeys.values().any(|existing| existing.owner == journey.owner && existing.status != JourneyStatus::Arrived) { return Err(PopulationError::OwnerAlreadyTravelling(journey.owner)); }
+        if self.journeys.values().any(|existing| existing.owner == journey.owner && existing.status == JourneyStatus::Arrived && existing.arrived_tick.is_some_and(|at| at > journey.started_tick)) { return Err(PopulationError::JourneyTimeRegression(journey.owner)); }
+        self.journeys.insert(journey.id, journey);
+        Ok(())
+    }
+    pub fn advance(&mut self, tick: SimInstant, budgets: &BTreeMap<NpcId, u64>, closed_edges: &BTreeSet<RouteEdgeId>) -> Result<Vec<TravelAdvance>, PopulationError> {
+        let signature = (budgets.iter().map(|(owner, budget)| (*owner, *budget)).collect::<Vec<_>>(), closed_edges.iter().copied().collect::<Vec<_>>());
+        if let Some((prior_signature, _, prior)) = self.tick_results.get(&tick) {
+            return if prior_signature == &signature { Ok(prior.clone()) } else { Err(PopulationError::ConflictingTravelReplay(tick)) };
+        }
+        if self.tick_results.keys().next_back().is_some_and(|last| tick <= *last) { return Err(PopulationError::TickRegression); }
+        let mut updates = Vec::new();
+        for journey in self.journeys.values_mut().filter(|journey| journey.status != JourneyStatus::Arrived) {
+            let Some(mut budget) = budgets.get(&journey.owner).copied() else { continue; };
+            let initial = journey.path[journey.edge_index];
+            let original_budget = budget;
+            while budget > 0 && journey.edge_index < journey.edges.len() {
+                let edge = &journey.edges[journey.edge_index];
+                if closed_edges.contains(&edge.id) { journey.status = JourneyStatus::Blocked; break; }
+                journey.status = JourneyStatus::Travelling;
+                let used = budget.min(edge.cost_units - journey.edge_progress);
+                journey.edge_progress += used;
+                budget -= used;
+                if journey.edge_progress == edge.cost_units { journey.edge_index += 1; journey.edge_progress = 0; }
+            }
+            let arrived = journey.edge_index == journey.edges.len();
+            if arrived { journey.status = JourneyStatus::Arrived; journey.arrived_tick = Some(tick); }
+            updates.push(TravelAdvance { journey_id: journey.id, owner: journey.owner, from: initial, to: journey.path[journey.edge_index], budget_used: original_budget - budget, arrived, status: journey.status });
+        }
+        self.tick_results.insert(tick, (signature.0, signature.1, updates.clone()));
+        Ok(updates)
+    }
+    pub fn journey(&self, id: u64) -> Option<&TravelJourney> { self.journeys.get(&id) }
+    pub fn journeys(&self) -> impl Iterator<Item = &TravelJourney> { self.journeys.values() }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PresenceStatus { AtLocation, Travelling, Blocked, Unreachable }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NpcPresence { pub owner: NpcId, pub status: PresenceStatus, pub location: LocationId, pub journey_id: Option<u64>, pub edge_id: Option<RouteEdgeId>, pub edge_progress: u64, pub updated_tick: SimInstant }
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PresenceLedger { records: BTreeMap<NpcId, NpcPresence>, sync_ticks: BTreeMap<SimInstant, (Vec<(NpcId, u64, JourneyStatus, usize, u64)>, Vec<NpcPresence>)> }
+impl PresenceLedger {
+    pub fn place(&mut self, record: NpcPresence) -> Result<(), PopulationError> {
+        if let Some(previous) = self.records.get(&record.owner) {
+            if previous.status != PresenceStatus::AtLocation || previous.location != record.location || record.updated_tick < previous.updated_tick { return Err(PopulationError::InvalidInitialPresence(record.owner)); }
+        }
+        self.records.insert(record.owner, record);
+        Ok(())
+    }
+    pub fn get(&self, owner: NpcId) -> Option<&NpcPresence> { self.records.get(&owner) }
+    pub fn at_location(&self, location: LocationId) -> Vec<NpcId> { self.records.values().filter(|item| item.status == PresenceStatus::AtLocation && item.location == location).map(|item| item.owner).collect() }
+    pub fn synchronize(&mut self, tick: SimInstant, roster: &BTreeSet<NpcId>, travel: &TravelLedger) -> Result<Vec<NpcPresence>, PopulationError> {
+        let signature: Vec<_> = travel.journeys().map(|j| (j.owner, j.id, j.status, j.edge_index, j.edge_progress)).collect();
+        if let Some((prior_signature, prior)) = self.sync_ticks.get(&tick) { return if prior_signature == &signature { Ok(prior.clone()) } else { Err(PopulationError::ConflictingPresenceReplay(tick)) }; }
+        if self.sync_ticks.keys().next_back().is_some_and(|last| tick <= *last) { return Err(PopulationError::TickRegression); }
+        if self.records.keys().any(|owner| !roster.contains(owner)) { return Err(PopulationError::RosterMismatch); }
+        let mut latest: BTreeMap<NpcId, &TravelJourney> = BTreeMap::new();
+        for journey in travel.journeys() {
+            let replace = latest.get(&journey.owner).is_none_or(|previous| (journey.started_tick, journey.id) > (previous.started_tick, previous.id));
+            if replace { latest.insert(journey.owner, journey); }
+        }
+        let mut updates = Vec::new();
+        for (owner, journey) in latest {
+            if !roster.contains(&owner) { continue; }
+            let (status, location, edge_id, edge_progress) = match journey.status {
+                JourneyStatus::Arrived => (PresenceStatus::AtLocation, journey.destination, None, 0),
+                JourneyStatus::Travelling | JourneyStatus::Blocked | JourneyStatus::Unreachable => {
+                    let edge = journey.edges.get(journey.edge_index);
+                    let status = match journey.status { JourneyStatus::Travelling => PresenceStatus::Travelling, JourneyStatus::Blocked => PresenceStatus::Blocked, _ => PresenceStatus::Unreachable };
+                    (status, journey.path[journey.edge_index], edge.map(|item| item.id), journey.edge_progress)
+                }
+            };
+            if let Some(previous) = self.records.get(&owner) {
+                if previous.updated_tick > tick || (previous.status != PresenceStatus::AtLocation && previous.journey_id != Some(journey.id)) ||
+                    (previous.status == PresenceStatus::AtLocation && previous.location != journey.origin && previous.journey_id != Some(journey.id)) { return Err(PopulationError::PresenceJourneyConflict(owner)); }
+            }
+            updates.push(NpcPresence { owner, status, location, journey_id: Some(journey.id), edge_id, edge_progress, updated_tick: tick });
+        }
+        updates.sort_by_key(|record| record.owner);
+        for update in &updates { self.records.insert(update.owner, update.clone()); }
+        self.sync_ticks.insert(tick, (signature, updates.clone()));
+        Ok(updates)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum PopulationSubsystem { Decisions, Actions, Economy, EventMemory, Social, Routines, Travel, Presence }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LodCadence { pub full: u16, pub standard: u16, pub background: u16, pub dormant: u16 }
+impl Default for LodCadence { fn default() -> Self { Self { full: 1, standard: 2, background: 8, dormant: 32 } } }
+impl LodCadence {
+    pub fn due(&self, tier: PopulationTier, subsystem: PopulationSubsystem, tick: SimInstant) -> bool {
+        if subsystem == PopulationSubsystem::Presence || subsystem == PopulationSubsystem::Travel { return true; }
+        let cadence = match tier { PopulationTier::Full => self.full, PopulationTier::Standard => self.standard, PopulationTier::Background => self.background, PopulationTier::Dormant => self.dormant };
+        cadence > 0 && tick.ticks() % u64::from(cadence) == 0
+    }
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PopulationSchedule { pub tick: SimInstant, pub tiers: BTreeMap<NpcId, PopulationTier>, pub subsystem_batches: BTreeMap<PopulationSubsystem, Vec<NpcId>> }
+impl PopulationSchedule {
+    pub fn build(tick: SimInstant, roster: &BTreeSet<NpcId>, tiers: &BTreeMap<NpcId, PopulationTier>, cadence: &LodCadence) -> Result<Self, PopulationError> {
+        if roster != &tiers.keys().copied().collect() { return Err(PopulationError::RosterMismatch); }
+        let mut batches = BTreeMap::new();
+        for subsystem in [PopulationSubsystem::Decisions, PopulationSubsystem::Actions, PopulationSubsystem::Economy, PopulationSubsystem::EventMemory, PopulationSubsystem::Social, PopulationSubsystem::Routines, PopulationSubsystem::Travel, PopulationSubsystem::Presence] {
+            let owners = tiers.iter().filter_map(|(owner, tier)| cadence.due(*tier, subsystem, tick).then_some(*owner)).collect();
+            batches.insert(subsystem, owners);
+        }
+        Ok(Self { tick, tiers: tiers.clone(), subsystem_batches: batches })
+    }
+    pub fn owners_due(&self, subsystem: PopulationSubsystem) -> &[NpcId] { self.subsystem_batches.get(&subsystem).map(Vec::as_slice).unwrap_or(&[]) }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub routines: RoutineBook, pub travel: TravelLedger, pub presence: PresenceLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
+impl PopulationState {
+    pub fn roster(&self) -> BTreeSet<NpcId> { self.npcs.values().filter(|npc| npc.alive).map(|npc| npc.id).collect() }
+    pub fn schedule(&mut self, tick: SimInstant, cadence: &LodCadence) -> Result<PopulationSchedule, PopulationError> {
+        let roster = self.roster();
+        let tiers: BTreeMap<_, _> = self.npcs.values().filter(|npc| npc.alive).map(|npc| (npc.id, npc.tier)).collect();
+        let schedule = PopulationSchedule::build(tick, &roster, &tiers, cadence)?;
+        if let Some(existing) = self.schedule_history.get(&tick) { return if existing == &schedule { Ok(existing.clone()) } else { Err(PopulationError::ConflictingScheduleReplay(tick)) }; }
+        if self.schedule_history.keys().next_back().is_some_and(|last| tick <= *last) { return Err(PopulationError::TickRegression); }
+        self.schedule_history.insert(tick, schedule.clone());
+        Ok(schedule)
+    }
+    pub fn advance_travel_and_presence(&mut self, tick: SimInstant, budgets: &BTreeMap<NpcId, u64>, closed_edges: &BTreeSet<RouteEdgeId>) -> Result<(Vec<TravelAdvance>, Vec<NpcPresence>), PopulationError> {
+        let roster = self.roster();
+        let travel = self.travel.advance(tick, budgets, closed_edges)?;
+        let presence = self.presence.synchronize(tick, &roster, &self.travel)?;
+        Ok((travel, presence))
+    }
+}
+
+#[derive(Debug, Error, Clone, Eq, PartialEq)]
+pub enum PopulationError {
+    #[error("goal category must not be empty")] EmptyGoalCategory,
+    #[error("goal progress and confidence must be in [0, 1000]")] InvalidGoalScale,
+    #[error("goal deadline precedes creation")] DeadlineBeforeCreation,
+    #[error("goal {0:?} depends on itself")] SelfDependentGoal(GoalId),
+    #[error("goal {0:?} has duplicate dependencies")] DuplicateGoalDependency(GoalId),
+    #[error("goal {0:?} already exists")] DuplicateGoal(GoalId),
+    #[error("unknown goal {0:?}")] UnknownGoal(GoalId),
+    #[error("goal {goal:?} references unknown prerequisite {dependency:?}")] UnknownGoalDependency { goal: GoalId, dependency: GoalId },
+    #[error("goal dependency cycle involving {0:?}")] GoalDependencyCycle(GoalId),
+    #[error("goal {0:?} is not mutable in its current state")] GoalNotMutable(GoalId),
+    #[error("routine {0} is invalid")] InvalidRoutine(u64),
+    #[error("routine {0} already exists")] DuplicateRoutine(u64),
+    #[error("routine blocks overlap for NPC {0:?}")] OverlappingRoutine(NpcId),
+    #[error("journey {0} is invalid")] InvalidJourney(u64),
+    #[error("journey {0} already exists")] DuplicateJourney(u64),
+    #[error("NPC {0:?} already has an active journey")] OwnerAlreadyTravelling(NpcId),
+    #[error("travel or presence tick must advance monotonically")] TickRegression,
+    #[error("travel journey for NPC {0:?} regresses time")] JourneyTimeRegression(NpcId),
+    #[error("travel tick replay conflicts at {0:?}")] ConflictingTravelReplay(SimInstant),
+    #[error("presence tick replay conflicts at {0:?}")] ConflictingPresenceReplay(SimInstant),
+    #[error("initial presence for NPC {0:?} is invalid")] InvalidInitialPresence(NpcId),
+    #[error("presence conflicts with journey for NPC {0:?}")] PresenceJourneyConflict(NpcId),
+    #[error("population roster and tier map do not match")] RosterMismatch,
+    #[error("population schedule replay conflicts at tick {0:?}")] ConflictingScheduleReplay(SimInstant),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn npc(id: u64, tier: PopulationTier) -> NpcRecord { NpcRecord { id: NpcId(id), household: HouseholdId(id), life_stage: LifeStage::Adult, birth_tick: SimInstant::ZERO, alive: true, tier, goals: GoalBook::default() } }
+    fn journey() -> TravelJourney {
+        TravelJourney { id: 1, owner: NpcId(1), origin: LocationId(10), destination: LocationId(30),
+            path: vec![LocationId(10), LocationId(20), LocationId(30)],
+            edges: vec![RouteEdge { id: RouteEdgeId(1), from: LocationId(10), to: LocationId(20), cost_units: 5 }, RouteEdge { id: RouteEdgeId(2), from: LocationId(20), to: LocationId(30), cost_units: 7 }],
+            edge_index: 0, edge_progress: 0, started_tick: SimInstant::ZERO, arrived_tick: None, status: JourneyStatus::Travelling }
+    }
+    #[test]
+    fn goal_selection_respects_dependencies_and_stable_ties() {
+        let mut book = GoalBook::default();
+        book.add(NpcGoal { id: GoalId(1), owner: NpcId(1), category: "qualification".into(), priority_milli: 500, created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None, progress_milli: 0, confidence_milli: 1_000, dependencies: vec![], related_entities: vec![], status: GoalStatus::Active }).unwrap();
+        book.add(NpcGoal { id: GoalId(2), owner: NpcId(1), category: "promotion".into(), priority_milli: 1_000, created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None, progress_milli: 0, confidence_milli: 1_000, dependencies: vec![GoalId(1)], related_entities: vec![], status: GoalStatus::Active }).unwrap();
+        assert_eq!(book.choose(NpcId(1), SimInstant::ZERO).unwrap().unwrap().goal_id, GoalId(1));
+        book.update_progress(GoalId(1), 1_000, None).unwrap();
+        assert_eq!(book.choose(NpcId(1), SimInstant::ZERO).unwrap().unwrap().goal_id, GoalId(2));
+    }
+    #[test]
+    fn goal_add_rolls_back_when_dependency_is_unknown() {
+        let mut book = GoalBook::default();
+        let goal = NpcGoal { id: GoalId(4), owner: NpcId(1), category: "move".into(), priority_milli: 1, created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None, progress_milli: 0, confidence_milli: 500, dependencies: vec![GoalId(99)], related_entities: vec![], status: GoalStatus::Active };
+        assert!(matches!(book.add(goal), Err(PopulationError::UnknownGoalDependency { .. })));
+        assert_eq!(book.iter().count(), 0);
+    }
+    #[test]
+    fn routine_schedule_rejects_overlaps_and_uses_half_open_intervals() {
+        let mut book = RoutineBook::default();
+        book.add(RoutineBlock { id: 1, owner: NpcId(1), start_minute: 480, end_minute: 540, activity: "work".into(), location: Some(LocationId(8)) }).unwrap();
+        assert!(book.active_at(NpcId(1), 539).is_some());
+        assert!(book.active_at(NpcId(1), 540).is_none());
+        assert_eq!(book.add(RoutineBlock { id: 2, owner: NpcId(1), start_minute: 530, end_minute: 600, activity: "travel".into(), location: None }), Err(PopulationError::OverlappingRoutine(NpcId(1))));
+    }
+    #[test]
+    fn travel_carries_budget_across_edges_and_presence_follows_it() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(1), npc(1, PopulationTier::Full));
+        state.presence.place(NpcPresence { owner: NpcId(1), status: PresenceStatus::AtLocation, location: LocationId(10), journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO }).unwrap();
+        state.travel.start(journey()).unwrap();
+        let budgets = BTreeMap::from([(NpcId(1), 8)]);
+        let (advances, presence) = state.advance_travel_and_presence(SimInstant::from_ticks(1), &budgets, &BTreeSet::new()).unwrap();
+        assert_eq!(advances[0].to, LocationId(20));
+        assert_eq!(advances[0].budget_used, 8);
+        assert_eq!(presence[0].status, PresenceStatus::Travelling);
+        assert_eq!(presence[0].location, LocationId(20));
+        assert_eq!(presence[0].edge_progress, 3);
+    }
+    #[test]
+    fn travel_and_presence_reject_conflicting_replay_inputs() {
+        let mut ledger = TravelLedger::default();
+        ledger.start(journey()).unwrap();
+        ledger.advance(SimInstant::from_ticks(1), &BTreeMap::from([(NpcId(1), 3)]), &BTreeSet::new()).unwrap();
+        assert_eq!(ledger.advance(SimInstant::from_ticks(1), &BTreeMap::from([(NpcId(1), 4)]), &BTreeSet::new()), Err(PopulationError::ConflictingTravelReplay(SimInstant::from_ticks(1))));
+    }
+    #[test]
+    fn lod_policy_keeps_presence_synchronized_for_every_tier() {
+        let roster = BTreeSet::from([NpcId(1), NpcId(2), NpcId(3), NpcId(4)]);
+        let tiers = BTreeMap::from([(NpcId(1), PopulationTier::Full), (NpcId(2), PopulationTier::Standard), (NpcId(3), PopulationTier::Background), (NpcId(4), PopulationTier::Dormant)]);
+        let schedule = PopulationSchedule::build(SimInstant::from_ticks(3), &roster, &tiers, &LodCadence::default()).unwrap();
+        assert_eq!(schedule.owners_due(PopulationSubsystem::Presence).len(), 4);
+        assert_eq!(schedule.owners_due(PopulationSubsystem::Travel).len(), 4);
+        assert_eq!(schedule.owners_due(PopulationSubsystem::Decisions), &[NpcId(1), NpcId(2)]);
+    }
+    #[test]
+    fn population_state_round_trips_with_travel_and_goal_history() {
+        let mut state = PopulationState::default();
+        let mut record = npc(1, PopulationTier::Standard);
+        record.goals.add(NpcGoal { id: GoalId(1), owner: NpcId(1), category: "work".into(), priority_milli: 100, created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None, progress_milli: 0, confidence_milli: 800, dependencies: vec![], related_entities: vec![], status: GoalStatus::Active }).unwrap();
+        state.npcs.insert(record.id, record);
+        state.travel.start(journey()).unwrap();
+        let bytes = postcard::to_allocvec(&state).unwrap();
+        let restored: PopulationState = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(restored, state);
+    }
+}
