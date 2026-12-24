@@ -35,7 +35,7 @@ impl GoalStatus {
     fn terminal(self) -> bool { matches!(self, Self::Completed | Self::Failed | Self::Abandoned) }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NpcGoal {
     pub id: GoalId,
     pub owner: NpcId,
@@ -66,7 +66,7 @@ pub struct GoalEvaluation { pub goal_id: GoalId, pub actionable: bool, pub score
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum GoalBlockReason { Ready, NotActive, WaitingForPrerequisite, PrerequisiteFailed }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GoalBook { goals: BTreeMap<GoalId, NpcGoal> }
 impl GoalBook {
     pub fn add(&mut self, goal: NpcGoal) -> Result<(), PopulationError> {
