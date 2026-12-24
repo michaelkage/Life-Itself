@@ -7,3 +7,8 @@ license.workspace = true
 
 [dependencies]
 sre-core = { path = "../sre-core" }
+serde.workspace = true
+thiserror.workspace = true
+sre-core = { path = "../sre-core" }
+sre-domain = { path = "../sre-domain" }
+sre-events = { path = "../sre-events" }
