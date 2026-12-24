@@ -173,6 +173,171 @@ impl RoutineBook {
     }
 }
 
+
+/// A recurring activity intent. Outcome uncertainty is supplied explicitly
+/// by the world driver, never sampled inside the population domain.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoutineDefinition {
+    pub id: u64,
+    pub owner: NpcId,
+    pub start_minute: u16,
+    pub end_minute: u16,
+    pub activity: String,
+    pub location: Option<LocationId>,
+    pub priority_milli: u16,
+    pub flexibility_minutes: u16,
+    pub fallback_activity: Option<String>,
+    pub fallback_location: Option<LocationId>,
+}
+impl RoutineDefinition {
+    pub fn validate(&self) -> Result<(), PopulationError> {
+        if self.start_minute >= self.end_minute || self.end_minute > 1_440
+            || self.activity.trim().is_empty() || self.priority_milli > 1_000
+            || self.fallback_activity.as_ref().is_some_and(|value| value.trim().is_empty()) {
+            return Err(PopulationError::InvalidRoutine(self.id));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RoutineDisruptionKind { Traffic, Weather, AlarmFailure, LowMotivation, UnexpectedEvent, LocationAvoidance, Illness, SocialObligation }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoutineDisruption {
+    pub id: u64,
+    pub owner: NpcId,
+    pub kind: RoutineDisruptionKind,
+    pub severity_milli: u16,
+    pub start_minute: u16,
+    pub end_minute: u16,
+    pub affected_location: Option<LocationId>,
+    pub delay_minutes: u16,
+    pub alternative_activity: Option<String>,
+    pub alternative_location: Option<LocationId>,
+}
+impl RoutineDisruption {
+    pub fn validate(&self) -> Result<(), PopulationError> {
+        if self.severity_milli > 1_000 || self.start_minute >= self.end_minute || self.end_minute > 1_440
+            || self.alternative_activity.as_ref().is_some_and(|value| value.trim().is_empty()) {
+            return Err(PopulationError::InvalidRoutineDisruption(self.id));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RoutineOutcome { OnTime, Delayed, Redirected, Missed }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoutineResolution {
+    pub routine_id: u64,
+    pub owner: NpcId,
+    pub intended_activity: String,
+    pub intended_location: Option<LocationId>,
+    pub actual_activity: String,
+    pub actual_location: Option<LocationId>,
+    pub outcome: RoutineOutcome,
+    pub delay_minutes: u16,
+    pub disruption_ids: Vec<u64>,
+}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoutineExecution {
+    pub execution_id: u64,
+    pub tick: SimInstant,
+    pub minute_of_day: u16,
+    pub outcome_sample_milli: u16,
+    pub disruption_signature: Vec<RoutineDisruption>,
+    pub resolution: RoutineResolution,
+}
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoutinePlanBook { definitions: BTreeMap<u64, RoutineDefinition> }
+impl RoutinePlanBook {
+    pub fn add(&mut self, definition: RoutineDefinition) -> Result<(), PopulationError> {
+        definition.validate()?;
+        if self.definitions.contains_key(&definition.id) { return Err(PopulationError::DuplicateRoutine(definition.id)); }
+        if self.definitions.values().any(|existing| existing.owner == definition.owner
+            && existing.start_minute < definition.end_minute && definition.start_minute < existing.end_minute) {
+            return Err(PopulationError::OverlappingRoutine(definition.owner));
+        }
+        self.definitions.insert(definition.id, definition);
+        Ok(())
+    }
+    pub fn active_for(&self, owner: NpcId, minute: u16) -> impl Iterator<Item = &RoutineDefinition> {
+        self.definitions.values().filter(move |item| item.owner == owner && item.start_minute <= minute && minute < item.end_minute)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &RoutineDefinition> { self.definitions.values() }
+}
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RoutineExecutionLedger { records: BTreeMap<u64, RoutineExecution> }
+impl RoutineExecutionLedger {
+    pub fn get(&self, id: u64) -> Option<&RoutineExecution> { self.records.get(&id) }
+    pub fn iter(&self) -> impl Iterator<Item = &RoutineExecution> { self.records.values() }
+    pub fn execute(
+        &mut self, tick: SimInstant, minute: u16, definition: &RoutineDefinition,
+        disruptions: &[RoutineDisruption], outcome_sample_milli: u16,
+    ) -> Result<RoutineExecution, PopulationError> {
+        if minute >= 1_440 || outcome_sample_milli > 1_000 { return Err(PopulationError::InvalidRoutineSample); }
+        definition.validate()?;
+        let mut relevant: Vec<_> = disruptions.iter().filter(|item| item.owner == definition.owner
+            && item.start_minute <= minute && minute < item.end_minute
+            && item.affected_location.is_none_or(|location| Some(location) == definition.location)).cloned().collect();
+        relevant.sort_by_key(|item| item.id);
+        for item in &relevant { item.validate()?; }
+        if relevant.windows(2).any(|pair| pair[0].id == pair[1].id) { return Err(PopulationError::DuplicateRoutineDisruption); }
+        let execution_id = definition.id.rotate_left(17) ^ tick.ticks();
+        let prior_signature = relevant.clone();
+        if let Some(existing) = self.records.get(&execution_id) {
+            return if existing.tick == tick && existing.minute_of_day == minute
+                && existing.outcome_sample_milli == outcome_sample_milli
+                && existing.disruption_signature == prior_signature {
+                Ok(existing.clone())
+            } else { Err(PopulationError::ConflictingRoutineReplay(execution_id)) };
+        }
+        let ids: Vec<_> = relevant.iter().map(|item| item.id).collect();
+        let matched = relevant.iter().find(|item| outcome_sample_milli < item.severity_milli);
+        let resolution = if let Some(disruption) = matched {
+            if disruption.alternative_activity.is_some() || disruption.alternative_location.is_some() {
+                RoutineResolution {
+                    routine_id: definition.id, owner: definition.owner,
+                    intended_activity: definition.activity.clone(), intended_location: definition.location,
+                    actual_activity: disruption.alternative_activity.clone().or_else(|| definition.fallback_activity.clone()).unwrap_or_else(|| definition.activity.clone()),
+                    actual_location: disruption.alternative_location.or(definition.fallback_location).or(definition.location),
+                    outcome: RoutineOutcome::Redirected, delay_minutes: 0, disruption_ids: ids,
+                }
+            } else {
+                let delay = match disruption.kind {
+                    RoutineDisruptionKind::AlarmFailure => disruption.delay_minutes.max(30),
+                    RoutineDisruptionKind::LowMotivation => disruption.delay_minutes.max(15),
+                    _ => disruption.delay_minutes,
+                };
+                if delay <= definition.flexibility_minutes {
+                    RoutineResolution { routine_id: definition.id, owner: definition.owner,
+                        intended_activity: definition.activity.clone(), intended_location: definition.location,
+                        actual_activity: definition.activity.clone(), actual_location: definition.location,
+                        outcome: RoutineOutcome::Delayed, delay_minutes: delay, disruption_ids: ids }
+                } else if definition.fallback_activity.is_some() || definition.fallback_location.is_some() {
+                    RoutineResolution { routine_id: definition.id, owner: definition.owner,
+                        intended_activity: definition.activity.clone(), intended_location: definition.location,
+                        actual_activity: definition.fallback_activity.clone().unwrap_or_else(|| definition.activity.clone()),
+                        actual_location: definition.fallback_location.or(definition.location),
+                        outcome: RoutineOutcome::Redirected, delay_minutes: delay, disruption_ids: ids }
+                } else {
+                    RoutineResolution { routine_id: definition.id, owner: definition.owner,
+                        intended_activity: definition.activity.clone(), intended_location: definition.location,
+                        actual_activity: definition.activity.clone(), actual_location: None,
+                        outcome: RoutineOutcome::Missed, delay_minutes: delay, disruption_ids: ids }
+                }
+            }
+        } else {
+            RoutineResolution { routine_id: definition.id, owner: definition.owner,
+                intended_activity: definition.activity.clone(), intended_location: definition.location,
+                actual_activity: definition.activity.clone(), actual_location: definition.location,
+                outcome: RoutineOutcome::OnTime, delay_minutes: 0, disruption_ids: ids }
+        };
+        let execution = RoutineExecution { execution_id, tick, minute_of_day: minute,
+            outcome_sample_milli, disruption_signature: prior_signature, resolution };
+        self.records.insert(execution_id, execution.clone());
+        Ok(execution)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NpcRecord { pub id: NpcId, pub household: HouseholdId, pub life_stage: LifeStage, pub birth_tick: SimInstant, pub alive: bool, pub tier: PopulationTier, pub goals: GoalBook }
 
@@ -439,7 +604,7 @@ impl HouseholdLedger {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub routines: RoutineBook, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
+pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
 impl PopulationState {
     pub fn roster(&self) -> BTreeSet<NpcId> { self.npcs.values().filter(|npc| npc.alive).map(|npc| npc.id).collect() }
     pub fn schedule(&mut self, tick: SimInstant, cadence: &LodCadence) -> Result<PopulationSchedule, PopulationError> {
@@ -485,6 +650,10 @@ pub enum PopulationError {
     #[error("goal {0:?} is not mutable in its current state")] GoalNotMutable(GoalId),
     #[error("routine {0} is invalid")] InvalidRoutine(u64),
     #[error("routine {0} already exists")] DuplicateRoutine(u64),
+    #[error("routine disruption {0} is invalid")] InvalidRoutineDisruption(u64),
+    #[error("routine disruption IDs must be unique")] DuplicateRoutineDisruption,
+    #[error("routine outcome sample or minute is invalid")] InvalidRoutineSample,
+    #[error("routine execution {0} was replayed with different inputs")] ConflictingRoutineReplay(u64),
     #[error("routine blocks overlap for NPC {0:?}")] OverlappingRoutine(NpcId),
     #[error("journey {0} is invalid")] InvalidJourney(u64),
     #[error("journey {0} already exists")] DuplicateJourney(u64),
