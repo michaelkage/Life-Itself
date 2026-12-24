@@ -50,11 +50,13 @@ mod tests {
 /// A crash-consistent checkpoint: authoritative state, event history, and the
 /// exact replay boundary are encoded under one versioned envelope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(bound(serialize = "S: Serialize, E: Serialize", deserialize = "S: Deserialize<'de>, E: Deserialize<'de> + Clone + Eq"))]
 pub struct TickCheckpoint<S, E> {
     envelope: SnapshotEnvelope<TickCheckpointPayload<S, E>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(bound(serialize = "S: Serialize, E: Serialize", deserialize = "S: Deserialize<'de>, E: Deserialize<'de> + Clone + Eq"))]
 pub struct TickCheckpointPayload<S, E> {
     pub revision: u64,
     pub state: S,
