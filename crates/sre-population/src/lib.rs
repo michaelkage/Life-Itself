@@ -820,6 +820,41 @@ mod tests {
         assert_eq!(book.add(RoutineBlock { id: 2, owner: NpcId(1), start_minute: 530, end_minute: 600, activity: "travel".into(), location: None }), Err(PopulationError::OverlappingRoutine(NpcId(1))));
     }
     #[test]
+    fn social_trust_is_observer_specific_historical_and_idempotent() {
+        let mut ledger = SocialTrustLedger::default();
+        let positive = SocialInteraction {
+            id: 1, observer: NpcId(1), target: NpcId(2), direction: TrustDirection::Build,
+            strength_milli: 500, observed_tick: SimInstant::from_ticks(2), context: "kept_promise".into(),
+        };
+        let negative = SocialInteraction {
+            id: 2, observer: NpcId(2), target: NpcId(1), direction: TrustDirection::Damage,
+            strength_milli: 500, observed_tick: SimInstant::from_ticks(3), context: "betrayal".into(),
+        };
+        ledger.add_many(&[positive.clone(), negative]).unwrap();
+        assert_eq!(ledger.trust_at(NpcId(1), NpcId(2), SimInstant::from_ticks(1)), 500);
+        assert_eq!(ledger.trust_at(NpcId(1), NpcId(2), SimInstant::from_ticks(2)), 750);
+        assert_eq!(ledger.trust_at(NpcId(2), NpcId(1), SimInstant::from_ticks(3)), 250);
+        assert_eq!(ledger.add_many(&[positive.clone()]).unwrap()[0].trust_milli, 750);
+        let conflicting = SocialInteraction { strength_milli: 400, ..positive };
+        assert!(matches!(ledger.add_many(&[conflicting]), Err(PopulationError::ConflictingSocialInteraction(1))));
+    }
+
+    #[test]
+    fn social_interactions_require_both_owners_in_social_lod_batch() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(1), npc(1, PopulationTier::Full));
+        state.npcs.insert(NpcId(2), npc(2, PopulationTier::Dormant));
+        let interaction = SocialInteraction {
+            id: 9, observer: NpcId(1), target: NpcId(2), direction: TrustDirection::Build,
+            strength_milli: 1_000, observed_tick: SimInstant::from_ticks(1), context: "helped".into(),
+        };
+        assert!(state.apply_social_interactions(&BTreeSet::from([NpcId(1)]), &[interaction.clone()]).unwrap().is_empty());
+        assert_eq!(state.social_trust.interactions().count(), 0);
+        state.apply_social_interactions(&BTreeSet::from([NpcId(1), NpcId(2)]), &[interaction]).unwrap();
+        assert_eq!(state.social_trust.get(NpcId(1), NpcId(2)).trust_milli, 1_000);
+    }
+
+    #[test]
     fn routine_disruptions_resolve_deterministically_and_replay_conflicts() {
         let definition = RoutineDefinition {
             id: 41, owner: NpcId(1), start_minute: 480, end_minute: 600,
