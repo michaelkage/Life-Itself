@@ -261,3 +261,60 @@ pub enum RuntimeRestoreError {
     #[error("journal ends at {journal_tick:?}, after snapshot tick {snapshot_tick:?}")]
     JournalAhead { journal_tick: SimInstant, snapshot_tick: SimInstant },
 }
+
+
+    #[test]
+    fn conflicting_event_id_in_later_tick_rolls_back_state_and_tick() {
+        let mut runtime = runtime();
+        runtime.execute_tick(SimInstant::from_ticks(1), |world, events| {
+            world.wallet -= 1;
+            events.push(record(1, 1, 0, 1));
+            Ok::<_, ()>(())
+        }).unwrap();
+        let before = runtime.state().clone();
+        let result = runtime.execute_tick(SimInstant::from_ticks(2), |world, events| {
+            world.wallet -= 50;
+            let mut conflicting = record(1, 1, 0, 50);
+            conflicting.order.tick = SimInstant::from_ticks(2);
+            events.push(conflicting);
+            Ok::<_, ()>(())
+        });
+        assert!(matches!(result, Err(AtomicTickError::Journal(JournalError::ConflictingDuplicate(1)))));
+        assert_eq!(runtime.state(), &before);
+        assert_eq!(runtime.tick(), SimInstant::from_ticks(1));
+        assert_eq!(runtime.journal().records().len(), 1);
+    }
+
+    #[test]
+    fn restored_runtime_rejects_revision_overflow_before_staging() {
+        let runtime = AtomicTickRuntime::<World, i64>::restore(
+            World { wallet: 1, household: 2, npc_mood: 3 },
+            EventJournal::default(),
+            SimInstant::from_ticks(10),
+            u64::MAX,
+        ).unwrap();
+        let mut runtime = runtime;
+        let result = runtime.execute_tick(SimInstant::from_ticks(11), |_, _| {
+            panic!("stage must not execute when revision cannot advance");
+        });
+        assert_eq!(result, Err(AtomicTickError::RevisionOverflow));
+        assert_eq!(runtime.tick(), SimInstant::from_ticks(10));
+        assert_eq!(runtime.revision(), u64::MAX);
+    }
+
+    #[test]
+    fn restore_rejects_journal_history_after_snapshot_tick() {
+        let journal = EventJournal::from_records(vec![record(1, 1, 0, 1)]).unwrap();
+        assert_eq!(
+            AtomicTickRuntime::restore(
+                World { wallet: 1, household: 2, npc_mood: 3 },
+                journal,
+                SimInstant::ZERO,
+                1,
+            ).err(),
+            Some(RuntimeRestoreError::JournalAhead {
+                journal_tick: SimInstant::from_ticks(1),
+                snapshot_tick: SimInstant::ZERO,
+            }),
+        );
+    }
