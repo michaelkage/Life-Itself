@@ -62,6 +62,28 @@ pub struct NpcActivity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ActivityEventKind { Started, Progressed, Paused, Resumed, Completed, Interrupted, Arrived }
 
+/// A travel request must explain why the NPC is going somewhere. This is
+/// deliberately separate from a route: route geometry cannot invent intent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TravelPurpose {
+    Goal(GoalId),
+    Employment(u64),
+    Need(String),
+    Social(NpcId),
+    Emergency(String),
+    PlayerCommand(String),
+}
+
+impl TravelPurpose {
+    pub fn validate(&self) -> Result<(), ActivityError> {
+        let valid = match self {
+            Self::Need(value) | Self::Emergency(value) | Self::PlayerCommand(value) => !value.trim().is_empty(),
+            _ => true,
+        };
+        if valid { Ok(()) } else { Err(ActivityError::MissingTravelPurpose) }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ActivityEvent {
     pub id: u64,
@@ -180,6 +202,8 @@ impl NpcActivityLedger {
             active_activity: self.active(owner).filter(|activity| activity.started_tick <= tick).cloned(),
             recent_events,
             history_count: self.history(owner).count(),
+            presence: None,
+            journey: None,
         }
     }
 }
@@ -196,6 +220,9 @@ pub struct NpcFollowSnapshot {
     pub active_activity: Option<NpcActivity>,
     pub recent_events: Vec<ActivityEvent>,
     pub history_count: usize,
+    /// Authoritative presence and route state, not a camera-side approximation.
+    pub presence: Option<crate::NpcPresence>,
+    pub journey: Option<crate::TravelJourney>,
 }
 
 fn validate_activity(activity: &NpcActivity) -> Result<(), ActivityError> {
@@ -220,6 +247,7 @@ pub enum ActivityError {
     #[error("activity description must not be empty")] EmptyDescription,
     #[error("activity event ID space exhausted for NPC {0:?}")] EventIdExhausted(NpcId),
     #[error("NPC {0:?} arrival does not match its active travel destination")] InvalidArrival(NpcId),
+    #[error("travel request must have a concrete purpose")] MissingTravelPurpose,
 }
 
 #[cfg(test)]
