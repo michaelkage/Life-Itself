@@ -108,6 +108,12 @@ where
                 return Err(CheckpointError::CursorSplitsTick { tick: previous_tick });
             }
         }
+        if cursor < records.len() && records[cursor].order.tick <= self.envelope.tick {
+            return Err(CheckpointError::UnappliedEventAtOrBeforeSnapshot {
+                event_tick: records[cursor].order.tick,
+                snapshot_tick: self.envelope.tick,
+            });
+        }
         Ok(())
     }
 
@@ -127,6 +133,8 @@ pub enum CheckpointError {
     AppliedEventAfterSnapshot { event_tick: SimInstant, snapshot_tick: SimInstant },
     #[error("replay cursor splits events from tick {tick:?}")]
     CursorSplitsTick { tick: SimInstant },
+    #[error("unapplied event at {event_tick:?} is not after snapshot tick {snapshot_tick:?}")]
+    UnappliedEventAtOrBeforeSnapshot { event_tick: SimInstant, snapshot_tick: SimInstant },
 }
 
 #[cfg(test)]
@@ -161,7 +169,11 @@ mod checkpoint_tests {
             7,
             vec![10_u64, 20],
             journal,
-            ReplayCursor::at_start(),
+            {
+                let mut cursor = ReplayCursor::at_start();
+                cursor.advance(2, 3).unwrap();
+                cursor
+            },
         ).unwrap();
         let bytes = postcard::to_allocvec(&checkpoint).unwrap();
         let decoded: TickCheckpoint<Vec<u64>, u64> = postcard::from_bytes(&bytes).unwrap();
@@ -170,7 +182,7 @@ mod checkpoint_tests {
         assert_eq!(decoded.payload().revision, 7);
         assert_eq!(decoded.payload().state, vec![10, 20]);
         assert_eq!(decoded.payload().journal.records().len(), 3);
-        assert_eq!(decoded.payload().replay_cursor.next_index(), 0);
+        assert_eq!(decoded.payload().replay_cursor.next_index(), 2);
     }
 
     #[test]
