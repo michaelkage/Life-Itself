@@ -738,7 +738,7 @@ mod tests {
             alternative_activity: None, alternative_location: None,
         };
         let mut ledger = RoutineExecutionLedger::default();
-        let result = ledger.execute(SimInstant::from_ticks(2), 500, &definition, &[disruption.clone()], 100).unwrap();
+        let result = ledger.execute(SimInstant::from_ticks(2), 500, &definition, std::slice::from_ref(&disruption), 100).unwrap();
         assert_eq!(result.resolution.outcome, RoutineOutcome::Redirected);
         assert_eq!(result.resolution.actual_activity, "remote_work");
         assert_eq!(ledger.execute(SimInstant::from_ticks(2), 500, &definition, &[disruption.clone()], 100).unwrap(), result);
