@@ -212,11 +212,6 @@ pub struct EquipmentPresentation {
     pub right_hand_accessory: Option<HandAccessoryKind>,
 }
 
-impl Default for EquipmentPresentation {
-    fn default() -> Self { Self { visible_holsters: false, left_holster_weapon: None,
-        right_holster_weapon: None, left_hand_accessory: None, right_hand_accessory: None } }
-}
-
 impl EquipmentPresentation {
     pub fn synchronize(&mut self, config: &GameplayConfig) {
         self.visible_holsters = config.enable_visible_holsters;
