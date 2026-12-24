@@ -451,13 +451,11 @@ impl PopulationState {
         Ok(schedule)
     }
     pub fn advance_travel_and_presence(&mut self, tick: SimInstant, budgets: &BTreeMap<NpcId, u64>, closed_edges: &BTreeSet<RouteEdgeId>) -> Result<(Vec<TravelAdvance>, Vec<NpcPresence>), PopulationError> {
+        // This mutates only the caller's staged population image. The simulation
+        // composition root supplies the enclosing atomic tick/rollback boundary.
         let roster = self.roster();
-        let mut staged_travel = self.travel.clone();
-        let mut staged_presence = self.presence.clone();
-        let travel = staged_travel.advance(tick, budgets, closed_edges)?;
-        let presence = staged_presence.synchronize(tick, &roster, &staged_travel)?;
-        self.travel = staged_travel;
-        self.presence = staged_presence;
+        let travel = self.travel.advance(tick, budgets, closed_edges)?;
+        let presence = self.presence.synchronize(tick, &roster, &self.travel)?;
         Ok((travel, presence))
     }
 }
