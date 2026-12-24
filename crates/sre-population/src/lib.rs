@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use sre_core::{EntityId, SimInstant};
+use sre_economy::{AccountId, ApplyOutcome, Ledger, LedgerTransaction, Posting, Side, TransactionId};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -318,8 +319,83 @@ impl PopulationSchedule {
     pub fn owners_due(&self, subsystem: PopulationSubsystem) -> &[NpcId] { self.subsystem_batches.get(&subsystem).map(Vec::as_slice).unwrap_or(&[]) }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ObligationStatus { Open, Settled }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HouseholdObligation {
+    pub id: u64,
+    pub household: HouseholdId,
+    pub debtor: AccountId,
+    pub creditor: AccountId,
+    pub amount_minor: i64,
+    pub due_tick: SimInstant,
+    pub description: String,
+    pub status: ObligationStatus,
+    pub settlement: Option<TransactionId>,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub routines: RoutineBook, pub travel: TravelLedger, pub presence: PresenceLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
+pub struct HouseholdLedger {
+    obligations: BTreeMap<u64, HouseholdObligation>,
+}
+
+impl HouseholdLedger {
+    pub fn add(&mut self, obligation: HouseholdObligation, economy: &Ledger) -> Result<(), PopulationError> {
+        if obligation.description.trim().is_empty() || obligation.amount_minor <= 0 || obligation.debtor == obligation.creditor || obligation.settlement.is_some() || obligation.status != ObligationStatus::Open {
+            return Err(PopulationError::InvalidHouseholdObligation(obligation.id));
+        }
+        let debtor = economy.account(obligation.debtor).ok_or(PopulationError::UnknownHouseholdAccount(obligation.debtor))?;
+        let creditor = economy.account(obligation.creditor).ok_or(PopulationError::UnknownHouseholdAccount(obligation.creditor))?;
+        if debtor.currency != creditor.currency { return Err(PopulationError::HouseholdCurrencyMismatch); }
+        if let Some(existing) = self.obligations.get(&obligation.id) {
+            return if existing == &obligation { Ok(()) } else { Err(PopulationError::ConflictingHouseholdObligation(obligation.id)) };
+        }
+        self.obligations.insert(obligation.id, obligation);
+        Ok(())
+    }
+
+    pub fn get(&self, id: u64) -> Option<&HouseholdObligation> { self.obligations.get(&id) }
+    pub fn iter(&self) -> impl Iterator<Item = &HouseholdObligation> { self.obligations.values() }
+
+    /// Posts the complete due set as one balanced transaction. Ledger balances
+    /// and obligation statuses change only after every posting validates.
+    pub fn settle_many(
+        &mut self,
+        economy: &mut Ledger,
+        ids: &[u64],
+        tick: SimInstant,
+        transaction_id: TransactionId,
+    ) -> Result<ApplyOutcome, PopulationError> {
+        let unique: BTreeSet<_> = ids.iter().copied().collect();
+        if unique.len() != ids.len() || ids.is_empty() { return Err(PopulationError::InvalidSettlementBatch); }
+        let mut obligations = Vec::with_capacity(ids.len());
+        let mut postings = Vec::with_capacity(ids.len() * 2);
+        for id in ids {
+            let item = self.obligations.get(id).ok_or(PopulationError::UnknownHouseholdObligation(*id))?;
+            if item.status == ObligationStatus::Settled { continue; }
+            if tick < item.due_tick { return Err(PopulationError::HouseholdObligationNotDue(*id)); }
+            let debtor = economy.account(item.debtor).ok_or(PopulationError::UnknownHouseholdAccount(item.debtor))?;
+            let creditor = economy.account(item.creditor).ok_or(PopulationError::UnknownHouseholdAccount(item.creditor))?;
+            if debtor.currency != creditor.currency { return Err(PopulationError::HouseholdCurrencyMismatch); }
+            postings.push(Posting { account: item.creditor, side: Side::Debit, amount_minor: item.amount_minor });
+            postings.push(Posting { account: item.debtor, side: Side::Credit, amount_minor: item.amount_minor });
+            obligations.push(*id);
+        }
+        if obligations.is_empty() { return Ok(ApplyOutcome::Duplicate); }
+        let memo = format!("household-settlement:{}:{}", tick.ticks(), obligations.iter().map(u64::to_string).collect::<Vec<_>>().join(","));
+        let outcome = economy.apply(LedgerTransaction { id: transaction_id, postings, memo })?;
+        for id in obligations {
+            let item = self.obligations.get_mut(&id).expect("obligation prevalidated");
+            item.status = ObligationStatus::Settled;
+            item.settlement = Some(transaction_id);
+        }
+        Ok(outcome)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub routines: RoutineBook, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
 impl PopulationState {
     pub fn roster(&self) -> BTreeSet<NpcId> { self.npcs.values().filter(|npc| npc.alive).map(|npc| npc.id).collect() }
     pub fn schedule(&mut self, tick: SimInstant, cadence: &LodCadence) -> Result<PopulationSchedule, PopulationError> {
@@ -342,6 +418,14 @@ impl PopulationState {
 #[derive(Debug, Error, Clone, Eq, PartialEq)]
 pub enum PopulationError {
     #[error("population tick exceeds the reserved population-event identifier range")] TickOutOfRange,
+    #[error("household obligation {0} is invalid")] InvalidHouseholdObligation(u64),
+    #[error("household obligation {0} already exists with different data")] ConflictingHouseholdObligation(u64),
+    #[error("unknown household obligation {0}")] UnknownHouseholdObligation(u64),
+    #[error("household obligation {0} is not due")] HouseholdObligationNotDue(u64),
+    #[error("household account {0:?} does not exist")] UnknownHouseholdAccount(AccountId),
+    #[error("household obligation accounts use different currencies")] HouseholdCurrencyMismatch,
+    #[error("household settlement batch must contain unique, non-empty IDs")] InvalidSettlementBatch,
+    #[error(transparent)] Economy(#[from] sre_economy::EconomyError),
     #[error("goal category must not be empty")] EmptyGoalCategory,
     #[error("goal progress and confidence must be in [0, 1000]")] InvalidGoalScale,
     #[error("goal deadline precedes creation")] DeadlineBeforeCreation,
