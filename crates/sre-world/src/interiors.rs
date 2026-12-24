@@ -95,6 +95,7 @@ pub enum SubmarineStatus {
 pub struct SubmarineState {
     pub vehicle_id: u64,
     pub depth_cm: u32,
+    pub ballast_permille: u16,
     pub rated_pressure_kpa: u32,
     pub hull_integrity_permille: u16,
     pub oxygen_remaining_seconds: u32,
@@ -113,6 +114,7 @@ impl SubmarineState {
         Ok(Self {
             vehicle_id,
             depth_cm: 0,
+            ballast_permille: 500,
             rated_pressure_kpa,
             hull_integrity_permille: 1000,
             oxygen_remaining_seconds: oxygen_capacity_seconds,
@@ -130,6 +132,17 @@ impl SubmarineState {
         Ok(())
     }
 
+    pub fn set_ballast_permille(&mut self, ballast_permille: u16) -> Result<SubmarineEvent, WorldError> {
+        if self.status == SubmarineStatus::HullBreached {
+            return Err(WorldError::HullBreached);
+        }
+        if ballast_permille > 1000 {
+            return Err(WorldError::InvalidValue);
+        }
+        self.ballast_permille = ballast_permille;
+        Ok(SubmarineEvent::BallastChanged { vehicle_id: self.vehicle_id, ballast_permille })
+    }
+
     pub fn ambient_pressure_kpa(&self) -> u32 {
         101_u32.saturating_add(self.depth_cm / 10)
     }
@@ -137,6 +150,7 @@ impl SubmarineState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum SubmarineEvent {
+    BallastChanged { vehicle_id: u64, ballast_permille: u16 },
     PressureWarning { vehicle_id: u64, pressure_kpa: u32 },
     OxygenWarning { vehicle_id: u64, remaining_seconds: u32 },
     HullIntegrityChanged { vehicle_id: u64, integrity_permille: u16 },
@@ -289,6 +303,14 @@ mod tests {
         }
         assert_eq!(sub.status, SubmarineStatus::HullBreached);
         assert_eq!(advance_submarine(&config, &mut sub, 1, true), Err(WorldError::HullBreached));
+    }
+
+    #[test]
+    fn submarine_ballast_is_validated_and_persisted_as_control_intent() {
+        let mut sub = SubmarineState::new(6, 400, 300).unwrap();
+        assert_eq!(sub.set_ballast_permille(700).unwrap(), SubmarineEvent::BallastChanged { vehicle_id: 6, ballast_permille: 700 });
+        assert_eq!(sub.ballast_permille, 700);
+        assert_eq!(sub.set_ballast_permille(1001), Err(WorldError::InvalidValue));
     }
 
     #[test]

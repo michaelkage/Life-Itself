@@ -18,6 +18,7 @@ pub struct HotelReservationRequest {
     pub guest_id: u64,
     pub room_id: u64,
     pub guest_count: u16,
+    pub nights: u16,
     pub arrival_tick: u64,
     pub departure_tick: u64,
 }
@@ -36,6 +37,8 @@ pub struct HotelBooking {
     pub guest_id: u64,
     pub room_id: u64,
     pub guest_count: u16,
+    pub nights: u16,
+    pub total_minor: u64,
     pub arrival_tick: u64,
     pub departure_tick: u64,
     pub state: HotelBookingState,
@@ -43,7 +46,7 @@ pub struct HotelBooking {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum HotelEvent {
-    Reserved { booking_id: u64, guest_id: u64, room_id: u64 },
+    Reserved { booking_id: u64, guest_id: u64, room_id: u64, total_minor: u64 },
     CheckedIn { booking_id: u64, guest_id: u64 },
     Rested { booking_id: u64, guest_id: u64, hours: u16, fatigue_after_permille: u16 },
     CheckedOut { booking_id: u64, guest_id: u64 },
@@ -77,11 +80,11 @@ impl Hotel {
         config: &GameplayConfig,
         request: HotelReservationRequest,
     ) -> Result<HotelEvent, WorldError> {
-        let HotelReservationRequest { booking_id, guest_id, room_id, guest_count, arrival_tick, departure_tick } = request;
+        let HotelReservationRequest { booking_id, guest_id, room_id, guest_count, nights, arrival_tick, departure_tick } = request;
         if !config.enable_hotel_lodging {
             return Err(WorldError::FeatureDisabled("hotel lodging"));
         }
-        if arrival_tick >= departure_tick || guest_count == 0 {
+        if arrival_tick >= departure_tick || guest_count == 0 || nights == 0 {
             return Err(WorldError::InvalidTimeRange);
         }
         if self.bookings.contains_key(&booking_id) {
@@ -91,6 +94,8 @@ impl Hotel {
         if guest_count > room.capacity {
             return Err(WorldError::CapacityExceeded);
         }
+        let total_minor = room.nightly_rate_minor.checked_mul(u64::from(nights))
+            .ok_or(WorldError::InvalidValue)?;
         let overlapping = self.bookings.values().any(|booking| {
             booking.room_id == room_id
                 && matches!(booking.state, HotelBookingState::Reserved | HotelBookingState::CheckedIn)
@@ -101,10 +106,10 @@ impl Hotel {
             return Err(WorldError::Occupied(room_id));
         }
         self.bookings.insert(booking_id, HotelBooking {
-            id: booking_id, guest_id, room_id, guest_count, arrival_tick, departure_tick,
+            id: booking_id, guest_id, room_id, guest_count, nights, total_minor, arrival_tick, departure_tick,
             state: HotelBookingState::Reserved,
         });
-        Ok(HotelEvent::Reserved { booking_id, guest_id, room_id })
+        Ok(HotelEvent::Reserved { booking_id, guest_id, room_id, total_minor })
     }
 
     pub fn check_in(&mut self, booking_id: u64, now_tick: u64) -> Result<HotelEvent, WorldError> {
@@ -345,14 +350,14 @@ mod tests {
         let config = GameplayConfig::default();
         let mut hotel = Hotel::default();
         hotel.add_room(HotelRoom { id: 1, nightly_rate_minor: 10_000, capacity: 2, accessible: true }).unwrap();
-        hotel.reserve(&config, HotelReservationRequest { booking_id: 10, guest_id: 7, room_id: 1, guest_count: 2, arrival_tick: 100, departure_tick: 200 }).unwrap();
-        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 11, guest_id: 8, room_id: 1, guest_count: 1, arrival_tick: 150, departure_tick: 250 }), Err(WorldError::Occupied(1)));
-        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 12, guest_id: 8, room_id: 1, guest_count: 3, arrival_tick: 150, departure_tick: 250 }), Err(WorldError::CapacityExceeded));
+        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 10, guest_id: 7, room_id: 1, guest_count: 2, nights: 3, arrival_tick: 100, departure_tick: 200 }).unwrap(), HotelEvent::Reserved { booking_id: 10, guest_id: 7, room_id: 1, total_minor: 30_000 });
+        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 11, guest_id: 8, room_id: 1, guest_count: 1, nights: 1, arrival_tick: 150, departure_tick: 250 }), Err(WorldError::Occupied(1)));
+        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 12, guest_id: 8, room_id: 1, guest_count: 3, nights: 1, arrival_tick: 150, departure_tick: 250 }), Err(WorldError::CapacityExceeded));
         hotel.check_in(10, 100).unwrap();
         let rest = hotel.rest(&config, 10, 4, 900).unwrap();
         assert_eq!(rest.fatigue_after_permille, 400);
         hotel.check_out(10).unwrap();
-        hotel.reserve(&config, HotelReservationRequest { booking_id: 11, guest_id: 8, room_id: 1, guest_count: 1, arrival_tick: 200, departure_tick: 250 }).unwrap();
+        hotel.reserve(&config, HotelReservationRequest { booking_id: 11, guest_id: 8, room_id: 1, guest_count: 1, nights: 1, arrival_tick: 200, departure_tick: 250 }).unwrap();
     }
 
     #[test]
@@ -381,7 +386,7 @@ mod tests {
         let config = GameplayConfig { enable_hotel_lodging: false, ..GameplayConfig::default() };
         let mut hotel = Hotel::default();
         hotel.add_room(HotelRoom { id: 1, nightly_rate_minor: 10_000, capacity: 1, accessible: false }).unwrap();
-        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 1, guest_id: 2, room_id: 1, guest_count: 1, arrival_tick: 0, departure_tick: 10 }), Err(WorldError::FeatureDisabled("hotel lodging")));
+        assert_eq!(hotel.reserve(&config, HotelReservationRequest { booking_id: 1, guest_id: 2, room_id: 1, guest_count: 1, nights: 1, arrival_tick: 0, departure_tick: 10 }), Err(WorldError::FeatureDisabled("hotel lodging")));
     }
 
     #[test]

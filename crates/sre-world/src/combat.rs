@@ -2,12 +2,21 @@ use serde::{Deserialize, Serialize};
 use sre_config::GameplayConfig;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum CombatZoneKind {
+    Open,
+    SafeZone,
+    Club,
+    Restricted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CombatZonePolicy {
     pub zone_id: u64,
-    pub safe_zone: bool,
+    pub kind: CombatZoneKind,
     pub weapons_restricted: bool,
     pub vehicle_entry_locked: bool,
     pub warning_shots_allowed: bool,
+    pub club_combat_allowed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -34,10 +43,12 @@ pub fn resolve_weapon_action(
         return WeaponActionDecision::DeniedFeatureDisabled;
     }
     let restrictions_active = config.enable_combat_zone_policies && !config.disable_weapon_lock_zones;
-    if zone.safe_zone && restrictions_active {
+    if zone.kind == CombatZoneKind::SafeZone && restrictions_active {
         return WeaponActionDecision::DeniedSafeZone;
     }
-    if zone.weapons_restricted && restrictions_active {
+    if restrictions_active && (zone.kind == CombatZoneKind::Restricted
+        || zone.weapons_restricted
+        || (zone.kind == CombatZoneKind::Club && !zone.club_combat_allowed)) {
         return WeaponActionDecision::DeniedRestrictedZone;
     }
     if action == CombatAction::WarningShot && restrictions_active && !zone.warning_shots_allowed {
@@ -56,7 +67,7 @@ pub fn resolve_vehicle_access(
     config: &GameplayConfig,
     zone: CombatZonePolicy,
 ) -> VehicleAccessDecision {
-    if config.enable_combat_zone_policies && zone.safe_zone && zone.vehicle_entry_locked && !config.disable_safezone_car_locks {
+    if config.enable_combat_zone_policies && zone.kind == CombatZoneKind::SafeZone && zone.vehicle_entry_locked && !config.disable_safezone_car_locks {
         VehicleAccessDecision::DeniedSafeZoneLock
     } else {
         VehicleAccessDecision::Allowed
@@ -146,8 +157,8 @@ mod tests {
 
     fn zone() -> CombatZonePolicy {
         CombatZonePolicy {
-            zone_id: 1, safe_zone: true, weapons_restricted: true,
-            vehicle_entry_locked: true, warning_shots_allowed: false,
+            zone_id: 1, kind: CombatZoneKind::SafeZone, weapons_restricted: true,
+            vehicle_entry_locked: true, warning_shots_allowed: false, club_combat_allowed: false,
         }
     }
 
@@ -176,6 +187,15 @@ mod tests {
     }
 
     #[test]
+    fn club_policy_can_allow_or_suppress_combat_independently() {
+        let config = GameplayConfig { disable_weapon_lock_zones: false, ..GameplayConfig::default() };
+        let club = CombatZonePolicy { kind: CombatZoneKind::Club, weapons_restricted: false, club_combat_allowed: false, ..zone() };
+        assert_eq!(resolve_weapon_action(&config, club, CombatAction::Fire), WeaponActionDecision::DeniedRestrictedZone);
+        let permissive = CombatZonePolicy { club_combat_allowed: true, ..club };
+        assert_eq!(resolve_weapon_action(&config, permissive, CombatAction::Fire), WeaponActionDecision::Allowed);
+    }
+
+    #[test]
     fn warning_shots_have_an_independent_feature_gate() {
         let config = GameplayConfig { enable_warning_shots: false, ..GameplayConfig::default() };
         assert_eq!(resolve_weapon_action(&config, zone(), CombatAction::WarningShot),
@@ -201,7 +221,7 @@ mod tests {
         };
         assert_eq!(resolve_npc_combat_response(&config, zone, officer, threat),
             CombatDisposition::SeekCover);
-        let open_zone = CombatZonePolicy { safe_zone: false, weapons_restricted: false, ..zone };
+        let open_zone = CombatZonePolicy { kind: CombatZoneKind::Open, weapons_restricted: false, ..zone };
         assert_eq!(resolve_npc_combat_response(&config, open_zone, officer, threat),
             CombatDisposition::EngageThreat);
     }

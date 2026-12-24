@@ -51,12 +51,12 @@ This is the deterministic domain layer, not a payment processor, real-world exch
 Implemented in the engine-independent `sre-world` crate:
 
 - Enterable airliner and submarine interiors with exclusive seat occupancy, duplicate-boarding protection, and feature gates.
-- Submarine depth/pressure state, hull-integrity degradation, oxygen consumption, emergency/breach transitions, and typed warning/failure events.
+- Submarine depth/pressure state, ballast control intent, hull-integrity degradation, oxygen consumption, emergency/breach transitions, and typed warning/failure events.
 - Deterministic water-impact outcome resolution using integer impact speed, water depth, and body-condition inputs.
-- Hotel room reservations with overlap prevention, check-in/check-out/cancellation lifecycle, and dynamic-sleep fatigue recovery.
+- Hotel room reservations with overlap and guest-capacity prevention, integer nightly-rate quotes, check-in/check-out/cancellation lifecycle, and dynamic-sleep fatigue recovery.
 - Restaurant table occupancy, menu availability, quantity pricing, and explicit order lifecycle from placement through acceptance, preparation, serving, completion, or cancellation.
 - Emergency dispatch jobs with incident/location references, severity, role-qualified assignment, and validated pending/assigned/en-route/on-scene/resolved/cancelled transitions.
-- Configurable combat-zone policy for weapon actions, warning shots, and safe-zone vehicle access.
+- Configurable open, safe-zone, club, and restricted-zone policies for weapon actions, warning shots, club combat permissions, and safe-zone vehicle access.
 - NPC combat dispositions driven by perceived threat, panic, courage, skill, cover, law-enforcement role, and zone policy; outcomes include routine continuation, cover, flee, cower, self-defence, engagement, and assistance calls.
 
 All transitions return typed serializable domain events and use integer simulation inputs; no wall-clock or process-global randomness is involved. `WorldEventStream` journals those events through the shared canonical, idempotent `sre-events` journal, with ordered replay and snapshot index reconstruction. `WorldState` is a serializable snapshot boundary. The crate exposes authoritative state and decisions, not engine movement, collision, pathfinding, animation, vehicle spawning, UI, or emergency-service presentation. Those remain adapter responsibilities. Phase 3 tests cover state transitions, feature gates, policy overrides, journal replay, and persistence round trips.

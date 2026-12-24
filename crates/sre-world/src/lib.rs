@@ -16,7 +16,7 @@ pub use adapters::{
 };
 pub use combat::{
     resolve_npc_combat_response, resolve_vehicle_access, resolve_weapon_action,
-    CombatAction, CombatDisposition, CombatZonePolicy, NpcCombatProfile,
+    CombatAction, CombatDisposition, CombatZoneKind, CombatZonePolicy, NpcCombatProfile,
     NpcThreatAssessment, VehicleAccessDecision, WeaponActionDecision,
 };
 pub use dispatch::{
@@ -107,10 +107,11 @@ mod snapshot_tests {
         state.restaurants.insert(4, Restaurant::default());
         state.combat_zones.insert(5, CombatZonePolicy {
             zone_id: 5,
-            safe_zone: true,
+            kind: CombatZoneKind::SafeZone,
             weapons_restricted: true,
             vehicle_entry_locked: true,
             warning_shots_allowed: false,
+            club_combat_allowed: false,
         });
 
         let encoded = serde_json::to_vec(&state).unwrap();

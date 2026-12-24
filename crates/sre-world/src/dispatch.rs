@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::cmp::Reverse;
 use sre_config::GameplayConfig;
 
 use crate::WorldError;
@@ -85,6 +86,15 @@ impl DispatchQueue {
         self.jobs.get(&id)
     }
 
+    /// Pending incidents ordered by descending severity, then age, then stable ID.
+    pub fn pending_priority_order(&self) -> Vec<&DispatchJob> {
+        let mut pending: Vec<_> = self.jobs.values()
+            .filter(|job| job.state == DispatchState::Pending)
+            .collect();
+        pending.sort_by_key(|job| (Reverse(job.severity), job.created_tick, job.id));
+        pending
+    }
+
     pub fn create(
         &mut self,
         config: &GameplayConfig,
@@ -165,6 +175,8 @@ mod tests {
         let config = GameplayConfig::default();
         let mut queue = DispatchQueue::default();
         queue.create(&config, DispatchRequest { job_id: 1, kind: ServiceKind::Medical, incident_id: 99, location_id: 7, severity: 800, tick: 10 }).unwrap();
+        queue.create(&config, DispatchRequest { job_id: 2, kind: ServiceKind::Fire, incident_id: 100, location_id: 8, severity: 900, tick: 11 }).unwrap();
+        assert_eq!(queue.pending_priority_order().iter().map(|job| job.id).collect::<Vec<_>>(), vec![2, 1]);
         assert_eq!(queue.assign(1, 5, ServiceRole::Firefighter, 11), Err(WorldError::InvalidTransition));
         queue.assign(1, 5, ServiceRole::MedicalResponder, 12).unwrap();
         queue.advance(1, DispatchState::EnRoute, 13).unwrap();
