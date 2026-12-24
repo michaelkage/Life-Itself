@@ -36,7 +36,7 @@ pub struct TransactionId(pub u64);
 #[serde(transparent)]
 pub struct AssetId(pub u64);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Money {
     minor_units: i64,
     currency: CurrencyCode,
@@ -47,7 +47,7 @@ impl Money {
         if minor_units < 0 { return Err(EconomyError::NegativeAmount); }
         Ok(Self { minor_units, currency })
     }
-    pub const fn minor_units(self) -> i64 { self.minor_units }
+    pub const fn minor_units(&self) -> i64 { self.minor_units }
     pub fn currency(&self) -> &CurrencyCode { &self.currency }
 }
 
