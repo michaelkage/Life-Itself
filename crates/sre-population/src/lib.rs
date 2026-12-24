@@ -212,8 +212,8 @@ impl TravelLedger {
     }
     pub fn advance(&mut self, tick: SimInstant, budgets: &BTreeMap<NpcId, u64>, closed_edges: &BTreeSet<RouteEdgeId>) -> Result<Vec<TravelAdvance>, PopulationError> {
         let signature = (budgets.iter().map(|(owner, budget)| (*owner, *budget)).collect::<Vec<_>>(), closed_edges.iter().copied().collect::<Vec<_>>());
-        if let Some((prior_signature, _, prior)) = self.tick_results.get(&tick) {
-            return if prior_signature == &signature { Ok(prior.clone()) } else { Err(PopulationError::ConflictingTravelReplay(tick)) };
+        if let Some((prior_budgets, prior_closed_edges, prior)) = self.tick_results.get(&tick) {
+            return if prior_budgets == &signature.0 && prior_closed_edges == &signature.1 { Ok(prior.clone()) } else { Err(PopulationError::ConflictingTravelReplay(tick)) };
         }
         if self.tick_results.keys().next_back().is_some_and(|last| tick <= *last) { return Err(PopulationError::TickRegression); }
         let mut updates = Vec::new();
