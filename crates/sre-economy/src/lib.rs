@@ -561,6 +561,8 @@ mod tests {
         e.trade_stock(&GameplayConfig::default(), TransactionId(40), 7, AccountId(1), AccountId(2), AssetId(40), 25, true).unwrap();
         assert_eq!(e.holding(7, AssetId(40)), 25);
         assert_eq!(e.ledger.account(AccountId(1)).unwrap().debit_balance, 97_500);
+        assert_eq!(e.trade_stock(&GameplayConfig::default(), TransactionId(40), 7, AccountId(1), AccountId(2), AssetId(40), 25, true).unwrap(), ApplyOutcome::Duplicate);
+        assert_eq!(e.trade_stock(&GameplayConfig::default(), TransactionId(40), 8, AccountId(1), AccountId(2), AssetId(40), 25, true), Err(EconomyError::ConflictingTransaction(TransactionId(40))));
     }
 
     #[test]
