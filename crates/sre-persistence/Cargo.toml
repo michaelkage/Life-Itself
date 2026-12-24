@@ -9,3 +9,4 @@ license.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 sre-core = { path = "../sre-core" }
+sre-events = { path = "../sre-events" }
