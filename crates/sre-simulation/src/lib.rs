@@ -165,6 +165,7 @@ impl SimulationRuntime {
                 )?;
                 let _ = outcome;
                 settled_obligation_ids.extend_from_slice(settlement_ids);
+                settled_obligation_ids.sort_unstable();
             }
             let payload = PopulationTickEvent {
                 tick: target_tick, schedule, travel, presence, goal_choices,
@@ -391,6 +392,11 @@ mod tests {
             birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
             goals: GoalBook::default(),
         });
+        state.population.npcs.insert(NpcId(8), NpcRecord {
+            id: NpcId(8), household: HouseholdId(4), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Standard,
+            goals: GoalBook::default(),
+        });
         state.population.travel.start(TravelJourney {
             id: 78, owner: NpcId(7), origin: LocationId(10), destination: LocationId(20),
             path: vec![LocationId(10), LocationId(20)],
@@ -404,7 +410,7 @@ mod tests {
             SimInstant::from_ticks(1), &LodCadence::default(),
             &BTreeMap::from([(NpcId(7), 2)]), &BTreeSet::new(),
         );
-        assert!(matches!(result, Err(AtomicTickError::Stage(PopulationError::PresenceJourneyConflict(NpcId(7))))));
+        assert!(matches!(result, Err(AtomicTickError::Stage(PopulationError::MissingInitialPresence(NpcId(8))))));
         assert_eq!(runtime.state(), &before);
         assert!(runtime.journal().records().is_empty());
         assert_eq!(runtime.tick(), SimInstant::ZERO);
