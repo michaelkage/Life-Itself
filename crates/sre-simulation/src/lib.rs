@@ -548,7 +548,11 @@ mod tests {
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
         let (_, event) = runtime.execute_population_tick_with_households(
             SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
-            &BTreeSet::new(), &[901], Some(TransactionId(901)),
+            &BTreeSet::new(), PopulationTickOptions {
+                routine_minute: None, routine_disruptions: &[], routine_samples: None,
+                social_interactions: &[], settlement_ids: &[901],
+                settlement_transaction: Some(TransactionId(901)),
+            },
         ).unwrap();
         assert_eq!(event.settled_obligation_ids, vec![901]);
         assert_eq!(runtime.state().economy.ledger.account(AccountId(1)).unwrap().debit_balance, 9_600);
