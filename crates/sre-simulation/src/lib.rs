@@ -264,7 +264,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{GoalBook, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, RoutineOutcome, TravelJourney};
+    use sre_population::{GoalBook, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, RoutineOutcome, SocialInteraction, TrustDirection, TravelJourney};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -496,6 +496,33 @@ mod tests {
         let restored = SimulationRuntime::restore(checkpoint).unwrap();
         assert_eq!(restored.state().population.routine_executions.iter().count(), 1);
         assert_eq!(restored.journal().records().len(), 1);
+    }
+
+    #[test]
+    fn social_trust_updates_join_the_same_population_tick_transaction() {
+        let mut state = funded_state();
+        for id in [7, 8] {
+            state.population.npcs.insert(NpcId(id), NpcRecord {
+                id: NpcId(id), household: HouseholdId(id), life_stage: LifeStage::Adult,
+                birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+                goals: GoalBook::default(),
+            });
+            state.population.presence.place(NpcPresence {
+                owner: NpcId(id), status: PresenceStatus::AtLocation, location: LocationId(8),
+                journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+            }).unwrap();
+        }
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let interaction = SocialInteraction {
+            id: 99, observer: NpcId(7), target: NpcId(8), direction: TrustDirection::Build,
+            strength_milli: 800, observed_tick: SimInstant::from_ticks(1), context: "kept_commitment".into(),
+        };
+        let (_, event) = runtime.execute_population_tick_with_routines(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
+            &BTreeSet::new(), 700, &[], &BTreeMap::new(), &[interaction], &[], None,
+        ).unwrap();
+        assert_eq!(event.social_trust_updates[0].trust_milli, 900);
+        assert_eq!(runtime.state().population.social_trust.trust_at(NpcId(7), NpcId(8), SimInstant::from_ticks(1)), 900);
     }
 
     #[test]
