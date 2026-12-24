@@ -61,6 +61,21 @@ pub struct PopulationTickEvent {
     pub social_trust_updates: Vec<SocialTrustState>,
 }
 
+pub struct PopulationTickOptions<'a> {
+    pub routine_minute: Option<u16>,
+    pub routine_disruptions: &'a [RoutineDisruption],
+    pub routine_samples: Option<&'a BTreeMap<u64, u16>>,
+    pub social_interactions: &'a [SocialInteraction],
+    pub settlement_ids: &'a [u64],
+    pub settlement_transaction: Option<TransactionId>,
+}
+impl<'a> PopulationTickOptions<'a> {
+    pub fn empty() -> Self {
+        Self { routine_minute: None, routine_disruptions: &[], routine_samples: None,
+            social_interactions: &[], settlement_ids: &[], settlement_transaction: None }
+    }
+}
+
 pub struct SimulationRuntime {
     runtime: AtomicTickRuntime<SimulationState, SimulationEvent>,
 }
@@ -114,9 +129,7 @@ impl SimulationRuntime {
         self.runtime.execute_tick(target_tick, stage)
     }
 
-    /// Executes the population's travel/presence phases and computes per-
-    /// subsystem LOD batches inside the same whole-tick commit. Route topology
-    /// and travel budgets are explicit inputs; no movement is inferred.
+    /// Executes population phases with an explicit, immutable input bundle.
     pub fn execute_population_tick(
         &mut self,
         target_tick: SimInstant,
@@ -124,42 +137,33 @@ impl SimulationRuntime {
         travel_budgets: &BTreeMap<NpcId, u64>,
         closed_edges: &BTreeSet<RouteEdgeId>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
-        self.execute_population_tick_with_households(target_tick, cadence, travel_budgets, closed_edges, &[], None)
+        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges, PopulationTickOptions::empty())
     }
 
-    /// Runs the same population phases while settling a caller-selected set of
-    /// due household obligations in the shared economy ledger. The transaction
-    /// and obligation status changes are part of this exact tick's rollback.
     pub fn execute_population_tick_with_households(
         &mut self,
         target_tick: SimInstant,
         cadence: &LodCadence,
         travel_budgets: &BTreeMap<NpcId, u64>,
         closed_edges: &BTreeSet<RouteEdgeId>,
-        settlement_ids: &[u64],
-        settlement_transaction: Option<TransactionId>,
+        options: PopulationTickOptions<'_>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
-        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges,
-            settlement_ids, settlement_transaction, None, &[], &BTreeMap::new(), &[])
+        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges, options)
     }
 
-    /// Runs the complete deterministic routine resolution phase using caller-
-    /// supplied disruption observations and fixed-point outcome samples.
+    /// Runs routine resolution and social trust updates from explicit evidence.
     pub fn execute_population_tick_with_routines(
         &mut self,
         target_tick: SimInstant,
         cadence: &LodCadence,
         travel_budgets: &BTreeMap<NpcId, u64>,
         closed_edges: &BTreeSet<RouteEdgeId>,
-        minute_of_day: u16,
-        disruptions: &[RoutineDisruption],
-        outcome_samples: &BTreeMap<u64, u16>,
-        social_interactions: &[SocialInteraction],
-        settlement_ids: &[u64],
-        settlement_transaction: Option<TransactionId>,
+        options: PopulationTickOptions<'_>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
-        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges,
-            settlement_ids, settlement_transaction, Some(minute_of_day), disruptions, outcome_samples, social_interactions)
+        if options.routine_minute.is_none() {
+            return Err(AtomicTickError::Stage(PopulationError::InvalidRoutineSample));
+        }
+        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges, options)
     }
 
     fn execute_population_tick_internal(
@@ -168,20 +172,20 @@ impl SimulationRuntime {
         cadence: &LodCadence,
         travel_budgets: &BTreeMap<NpcId, u64>,
         closed_edges: &BTreeSet<RouteEdgeId>,
-        settlement_ids: &[u64],
-        settlement_transaction: Option<TransactionId>,
-        routine_minute: Option<u16>,
-        routine_disruptions: &[RoutineDisruption],
-        routine_samples: &BTreeMap<u64, u16>,
-        social_interactions: &[SocialInteraction],
+        options: PopulationTickOptions<'_>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
-        if settlement_ids.is_empty() != settlement_transaction.is_none() {
+        if options.settlement_ids.is_empty() != options.settlement_transaction.is_none() {
             return Err(AtomicTickError::Stage(PopulationError::InvalidSettlementBatch));
+        }
+        if options.routine_minute.is_some() && options.routine_samples.is_none() {
+            return Err(AtomicTickError::Stage(PopulationError::InvalidRoutineSample));
         }
         let tick = target_tick.ticks();
         if tick >= (1_u64 << 63) {
             return Err(AtomicTickError::Stage(PopulationError::TickOutOfRange));
         }
+        let empty_samples = BTreeMap::new();
+        let routine_samples = options.routine_samples.unwrap_or(&empty_samples);
         let mut committed_event = None;
         let commit = self.runtime.execute_tick(target_tick, |state, events| {
             let schedule = state.population.schedule(target_tick, cadence)?;
@@ -197,23 +201,23 @@ impl SimulationRuntime {
                 }
             }
             let social_owners = schedule.owners_due(PopulationSubsystem::Social).iter().copied().collect();
-            let social_trust_updates = state.population.apply_social_interactions(target_tick, &social_owners, social_interactions)?;
-            let routine_executions = if let Some(minute) = routine_minute {
+            let social_trust_updates = state.population.apply_social_interactions(target_tick, &social_owners, options.social_interactions)?;
+            let routine_executions = if let Some(minute) = options.routine_minute {
                 let routine_owners = schedule.owners_due(PopulationSubsystem::Routines).iter().copied().collect();
-                state.population.execute_routines(target_tick, minute, &routine_owners, routine_disruptions, routine_samples)?
+                state.population.execute_routines(target_tick, minute, &routine_owners, options.routine_disruptions, routine_samples)?
             } else { Vec::new() };
             let mut settled_obligation_ids = Vec::new();
-            if let Some(transaction_id) = settlement_transaction {
+            if let Some(transaction_id) = options.settlement_transaction {
                 let outcome: ApplyOutcome = state.population.households.settle_many(
-                    &mut state.economy.ledger, settlement_ids, target_tick, transaction_id,
+                    &mut state.economy.ledger, options.settlement_ids, target_tick, transaction_id,
                 )?;
                 let _ = outcome;
-                settled_obligation_ids.extend_from_slice(settlement_ids);
+                settled_obligation_ids.extend_from_slice(options.settlement_ids);
                 settled_obligation_ids.sort_unstable();
             }
             let payload = PopulationTickEvent {
                 tick: target_tick, schedule, travel, presence, goal_choices,
-                settled_obligation_ids, household_transaction: settlement_transaction, routine_executions,
+                settled_obligation_ids, household_transaction: options.settlement_transaction, routine_executions,
                 social_trust_updates,
             };
             events.push(EventRecord {
