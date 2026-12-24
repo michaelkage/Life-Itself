@@ -257,7 +257,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{GoalBook, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, RouteEdge, RouteEdgeId, TravelJourney};
+    use sre_population::{GoalBook, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, RoutineOutcome, TravelJourney};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -452,6 +452,39 @@ mod tests {
         assert_eq!(runtime.state(), &before);
         assert!(runtime.journal().records().is_empty());
         assert_eq!(runtime.tick(), SimInstant::ZERO);
+    }
+
+    #[test]
+    fn routine_resolution_is_committed_with_population_tick_and_replayed_from_checkpoint() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(7), NpcRecord {
+            id: NpcId(7), household: HouseholdId(3), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.routine_plans.add(RoutineDefinition {
+            id: 77, owner: NpcId(7), start_minute: 400, end_minute: 600,
+            activity: "commute".into(), location: Some(LocationId(8)), priority_milli: 800,
+            flexibility_minutes: 5, fallback_activity: Some("remote_work".into()),
+            fallback_location: Some(LocationId(9)),
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let disruptions = vec![RoutineDisruption {
+            id: 4, owner: NpcId(7), kind: RoutineDisruptionKind::Traffic,
+            severity_milli: 900, start_minute: 400, end_minute: 600,
+            affected_location: Some(LocationId(8)), delay_minutes: 20,
+            alternative_activity: None, alternative_location: None,
+        }];
+        let (_, event) = runtime.execute_population_tick_with_routines(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
+            &BTreeSet::new(), 500, &disruptions, &BTreeMap::from([(77, 100)]), &[], None,
+        ).unwrap();
+        assert_eq!(event.routine_executions.len(), 1);
+        assert_eq!(event.routine_executions[0].resolution.outcome, RoutineOutcome::Redirected);
+        let checkpoint = runtime.checkpoint().unwrap();
+        let restored = SimulationRuntime::restore(checkpoint).unwrap();
+        assert_eq!(restored.state().population.routine_executions.iter().count(), 1);
+        assert_eq!(restored.journal().records().len(), 1);
     }
 
     #[test]
