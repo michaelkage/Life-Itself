@@ -263,6 +263,31 @@ pub enum RuntimeRestoreError {
 }
 
 
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use sre_core::EntityId;
+
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct World { wallet: i64, household: i64, npc_mood: i32 }
+
+    fn record(id: u64, phase: u16, sequence: u32, value: i64) -> EventRecord<i64> {
+        EventRecord {
+            id: EventId::new(id),
+            order: EventOrder {
+                tick: SimInstant::from_ticks(1),
+                phase,
+                source: EntityId::new(1),
+                sequence,
+            },
+            payload: value,
+        }
+    }
+
+    fn runtime() -> AtomicTickRuntime<World, i64> {
+        AtomicTickRuntime::new(World { wallet: 100, household: 20, npc_mood: 0 }, SimInstant::ZERO)
+    }
+
     #[test]
     fn conflicting_event_id_in_later_tick_rolls_back_state_and_tick() {
         let mut runtime = runtime();
@@ -287,13 +312,12 @@ pub enum RuntimeRestoreError {
 
     #[test]
     fn restored_runtime_rejects_revision_overflow_before_staging() {
-        let runtime = AtomicTickRuntime::<World, i64>::restore(
+        let mut runtime = AtomicTickRuntime::<World, i64>::restore(
             World { wallet: 1, household: 2, npc_mood: 3 },
             EventJournal::default(),
             SimInstant::from_ticks(10),
             u64::MAX,
         ).unwrap();
-        let mut runtime = runtime;
         let result = runtime.execute_tick(SimInstant::from_ticks(11), |_, _| -> Result<(), ()> {
             panic!("stage must not execute when revision cannot advance");
         });
@@ -318,3 +342,4 @@ pub enum RuntimeRestoreError {
             }),
         );
     }
+}
