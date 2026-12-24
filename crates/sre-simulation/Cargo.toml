@@ -1,0 +1,20 @@
+[package]
+name = "sre-simulation"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+sre-config = { path = "../sre-config" }
+sre-core = { path = "../sre-core" }
+sre-domain = { path = "../sre-domain" }
+sre-events = { path = "../sre-events" }
+sre-runtime = { path = "../sre-runtime" }
+sre-persistence = { path = "../sre-persistence" }
+sre-economy = { path = "../sre-economy" }
+sre-world = { path = "../sre-world" }
+
+[dev-dependencies]
+postcard.workspace = true
