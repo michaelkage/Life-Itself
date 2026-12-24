@@ -15,7 +15,7 @@ use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{GoalEvaluation, LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, TravelAdvance};
+use sre_population::{GoalEvaluation, LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, TravelAdvance};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -137,6 +137,40 @@ impl SimulationRuntime {
         settlement_ids: &[u64],
         settlement_transaction: Option<TransactionId>,
     ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges,
+            settlement_ids, settlement_transaction, None, &[], &BTreeMap::new())
+    }
+
+    /// Runs the complete deterministic routine resolution phase using caller-
+    /// supplied disruption observations and fixed-point outcome samples.
+    pub fn execute_population_tick_with_routines(
+        &mut self,
+        target_tick: SimInstant,
+        cadence: &LodCadence,
+        travel_budgets: &BTreeMap<NpcId, u64>,
+        closed_edges: &BTreeSet<RouteEdgeId>,
+        minute_of_day: u16,
+        disruptions: &[RoutineDisruption],
+        outcome_samples: &BTreeMap<u64, u16>,
+        settlement_ids: &[u64],
+        settlement_transaction: Option<TransactionId>,
+    ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges,
+            settlement_ids, settlement_transaction, Some(minute_of_day), disruptions, outcome_samples)
+    }
+
+    fn execute_population_tick_internal(
+        &mut self,
+        target_tick: SimInstant,
+        cadence: &LodCadence,
+        travel_budgets: &BTreeMap<NpcId, u64>,
+        closed_edges: &BTreeSet<RouteEdgeId>,
+        settlement_ids: &[u64],
+        settlement_transaction: Option<TransactionId>,
+        routine_minute: Option<u16>,
+        routine_disruptions: &[RoutineDisruption],
+        routine_samples: &BTreeMap<u64, u16>,
+    ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
         if settlement_ids.is_empty() != settlement_transaction.is_none() {
             return Err(AtomicTickError::Stage(PopulationError::InvalidSettlementBatch));
         }
@@ -158,6 +192,10 @@ impl SimulationRuntime {
                     }
                 }
             }
+            let routine_executions = if let Some(minute) = routine_minute {
+                let routine_owners = schedule.owners_due(PopulationSubsystem::Routines).iter().copied().collect();
+                state.population.execute_routines(target_tick, minute, &routine_owners, routine_disruptions, routine_samples)?
+            } else { Vec::new() };
             let mut settled_obligation_ids = Vec::new();
             if let Some(transaction_id) = settlement_transaction {
                 let outcome: ApplyOutcome = state.population.households.settle_many(
@@ -169,7 +207,7 @@ impl SimulationRuntime {
             }
             let payload = PopulationTickEvent {
                 tick: target_tick, schedule, travel, presence, goal_choices,
-                settled_obligation_ids, household_transaction: settlement_transaction,
+                settled_obligation_ids, household_transaction: settlement_transaction, routine_executions,
             };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 63) | tick),
