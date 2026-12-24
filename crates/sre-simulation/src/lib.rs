@@ -197,7 +197,7 @@ impl SimulationRuntime {
                 }
             }
             let social_owners = schedule.owners_due(PopulationSubsystem::Social).iter().copied().collect();
-            let social_trust_updates = state.population.apply_social_interactions(&social_owners, social_interactions)?;
+            let social_trust_updates = state.population.apply_social_interactions(target_tick, &social_owners, social_interactions)?;
             let routine_executions = if let Some(minute) = routine_minute {
                 let routine_owners = schedule.owners_due(PopulationSubsystem::Routines).iter().copied().collect();
                 state.population.execute_routines(target_tick, minute, &routine_owners, routine_disruptions, routine_samples)?
