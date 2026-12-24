@@ -415,7 +415,7 @@ impl PopulationState {
     }
 }
 
-#[derive(Debug, Error, Clone, Eq, PartialEq)]
+#[derive(Debug, Error, Eq, PartialEq)]
 pub enum PopulationError {
     #[error("population tick exceeds the reserved population-event identifier range")] TickOutOfRange,
     #[error("household obligation {0} is invalid")] InvalidHouseholdObligation(u64),
