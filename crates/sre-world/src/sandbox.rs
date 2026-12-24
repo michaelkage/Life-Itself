@@ -203,7 +203,7 @@ impl PetCompanion {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum HandAccessoryKind { Gloves, Watch, Bracelet, Ring }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EquipmentPresentation {
     pub visible_holsters: bool,
     pub left_holster_weapon: Option<u64>,
