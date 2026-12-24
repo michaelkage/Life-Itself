@@ -35,14 +35,14 @@ Direct low-level `TravelLedger::start` remains available for compatibility and i
 
 ## No scheduled-job behavior
 
-The existing routine definitions and routine-resolution ledger are retained as compatibility/domain data while the action system is migrated. They are not a valid source of physical world effects. In particular:
+The existing routine definitions and routine-resolution ledger are retained as compatibility/domain data only. The population tick no longer automatically resolves routine windows or writes routine execution records. They are not scheduled jobs and are not a source of physical world effects. In particular:
 
 - A clock boundary must not cause a teleport or instant completion.
 - A routine must not create a vehicle journey without a destination, route, and reason.
 - A routine label such as `work` or `eat` is not proof that work or eating occurred.
 - Routine preferences should eventually influence goal/action selection as soft constraints; current Rust routine resolution is not yet replaced by that planner.
 
-The next implementation step is deterministic multi-tick action planning and execution. Actions will validate live preconditions, reserve resources, make observable progress, and complete/interupt through world evidence. Routine preferences will be inputs to this process, not a separate job scheduler.
+The next implementation step is deterministic multi-tick action planning and execution. Actions will validate live preconditions, reserve resources, make observable progress, and complete/interupt through world evidence. Routine preferences may later become soft inputs to this process, not a separate job scheduler. The legacy explicit routine-resolution API is not called by the simulation tick.
 
 ## Follow-view contract
 
