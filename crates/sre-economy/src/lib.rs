@@ -214,7 +214,7 @@ pub struct Economy {
     instruments: BTreeMap<AssetId, MarketInstrument>,
     vehicle_offers: BTreeMap<AssetId, VehicleOffer>,
     vehicle_orders: BTreeMap<TransactionId, VehicleOrder>,
-    holdings: BTreeMap<(u64, AssetId), u64>,
+    holdings: BTreeMap<u64, BTreeMap<AssetId, u64>>,
     completed_actions: BTreeSet<TransactionId>,
     market_updates: BTreeMap<TransactionId, (AssetId, u64, i32)>,
     market_epoch_by_instrument: BTreeMap<AssetId, u64>,
@@ -397,7 +397,7 @@ impl Economy {
         self.ensure_currency(cash_account, &instrument.price.currency)?;
         self.ensure_currency(broker_account, &instrument.price.currency)?;
         let postings = if buy {
-            let held = self.holdings.get(&(trader, instrument_id)).copied().unwrap_or(0);
+            let held = self.holding(trader, instrument_id);
             held.checked_add(units).ok_or(EconomyError::ArithmeticOverflow)?;
             vec![
                 Posting { account: broker_account, side: Side::Debit, amount_minor: total },
@@ -412,7 +412,8 @@ impl Economy {
             ]
         };
         let outcome = self.ledger.apply(LedgerTransaction { id, memo: if buy { "stock purchase" } else { "stock sale" }.into(), postings })?;
-        let holding = self.holdings.entry((trader, instrument_id)).or_default();
+        let owner_holdings = self.holdings.entry(trader).or_default();
+        let holding = owner_holdings.entry(instrument_id).or_default();
         if buy { *holding = holding.checked_add(units).ok_or(EconomyError::ArithmeticOverflow)?; }
         else { *holding -= units; }
         self.completed_actions.insert(id);
@@ -461,7 +462,7 @@ impl Economy {
     pub fn property_owner(&self, id: AssetId) -> Option<&OwnedProperty> { self.property_owners.get(&id) }
     pub fn vehicle_order(&self, id: TransactionId) -> Option<&VehicleOrder> { self.vehicle_orders.get(&id) }
     pub fn holding(&self, owner: u64, instrument: AssetId) -> u64 {
-        self.holdings.get(&(owner, instrument)).copied().unwrap_or(0)
+        self.holdings.get(&owner).and_then(|assets| assets.get(&instrument)).copied().unwrap_or(0)
     }
     pub fn business(&self, id: AssetId) -> Option<&Business> { self.businesses.get(&id) }
     pub fn market_instrument(&self, id: AssetId) -> Option<&MarketInstrument> { self.instruments.get(&id) }
