@@ -232,6 +232,7 @@ mod tests {
     fn checkpoint_restores_economy_world_and_replay_boundary_together() {
         let mut runtime = SimulationRuntime::new(funded_state(), SimInstant::ZERO);
         runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
+            let config = state.config().clone();
             state.economy.deposit(
                 &config, TransactionId(300), AccountId(1), AccountId(2), money(100),
             ).map_err(|_| "deposit failed")?;
@@ -265,7 +266,7 @@ mod tests {
                 runtime.execute_tick(SimInstant::from_ticks(tick), |state, events| {
                     let config = state.config().clone();
                     let pet_event = state.world.pets.get_mut(&7).unwrap()
-                        .advance(&state.config, tick)
+                        .advance(&config, tick)
                         .map_err(|_| "pet error")?;
                     events.push(EventRecord {
                         id: EventId::new(1_000 + tick),
