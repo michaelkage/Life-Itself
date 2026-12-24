@@ -216,7 +216,7 @@ pub struct Economy {
     holdings: BTreeMap<(u64, AssetId), u64>,
     completed_actions: BTreeSet<TransactionId>,
     market_updates: BTreeMap<TransactionId, (AssetId, u64, i32)>,
-    market_epoch: u64,
+    market_epoch_by_instrument: BTreeMap<AssetId, u64>,
 }
 
 #[derive(Debug, Error, Eq, PartialEq)]
@@ -431,7 +431,7 @@ impl Economy {
             return if *existing == incoming { Ok(ApplyOutcome::Duplicate) }
             else { Err(EconomyError::ConflictingTransaction(event)) };
         }
-        if epoch <= self.market_epoch { return Err(EconomyError::MarketEpochRegression); }
+        if epoch <= self.market_epoch_by_instrument.get(&instrument_id).copied().unwrap_or(0) { return Err(EconomyError::MarketEpochRegression); }
         if !(-10_000..=100_000).contains(&basis_points) {
             return Err(EconomyError::InvalidMarketMovement);
         }
@@ -441,7 +441,7 @@ impl Economy {
             .ok_or(EconomyError::ArithmeticOverflow)?;
         let next = (scaled / 10_000).max(1);
         instrument.price.minor_units = i64::try_from(next).map_err(|_| EconomyError::ArithmeticOverflow)?;
-        self.market_epoch = epoch;
+        self.market_epoch_by_instrument.insert(instrument_id, epoch);
         self.market_updates.insert(event, incoming);
         Ok(ApplyOutcome::Applied)
     }
