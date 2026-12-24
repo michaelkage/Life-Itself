@@ -212,3 +212,16 @@ mod checkpoint_tests {
         }));
     }
 }
+
+
+    #[test]
+    fn checkpoint_rejects_unapplied_events_from_committed_ticks() {
+        let journal = EventJournal::from_records(vec![event(1, 1, 0)]).unwrap();
+        let result = TickCheckpoint::new(
+            SimInstant::from_ticks(1), 1, (), journal, ReplayCursor::at_start(),
+        );
+        assert_eq!(result, Err(CheckpointError::UnappliedEventAtOrBeforeSnapshot {
+            event_tick: SimInstant::from_ticks(1),
+            snapshot_tick: SimInstant::from_ticks(1),
+        }));
+    }
