@@ -15,7 +15,7 @@ use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, LodCadence, NpcId, NpcPresence, ObjectError, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition};
+use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, HostNavigationState, HostTravelFeedback, LodCadence, NpcId, NpcPresence, ObjectError, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -77,6 +77,8 @@ pub struct PopulationTickOptions<'a> {
     pub object_interaction_radius_mm: u64,
     /// Progress per elapsed simulation tick after physical arrival.
     pub object_interaction_progress_per_tick_milli: u16,
+    /// Actual engine-reported progress for purposeful route legs.
+    pub host_travel_feedback: &'a [HostTravelFeedback],
 }
 impl<'a> PopulationTickOptions<'a> {
     pub fn empty() -> Self {
@@ -86,6 +88,7 @@ impl<'a> PopulationTickOptions<'a> {
             action_catalog: None, object_positions: None,
             object_interaction_radius_mm: 1_000,
             object_interaction_progress_per_tick_milli: 250,
+            host_travel_feedback: &[],
         }
     }
 }
@@ -596,7 +599,7 @@ mod tests {
                 routine_minute: Some(500), routine_disruptions: &disruptions,
                 routine_samples: Some(&BTreeMap::from([(77, 100)])), social_interactions: &[],
                 settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
-                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250, host_travel_feedback: &[],
             },
         ).unwrap();
         assert!(event.routine_executions.is_empty());
@@ -631,7 +634,7 @@ mod tests {
                 routine_minute: Some(700), routine_disruptions: &[],
                 routine_samples: Some(&BTreeMap::new()), social_interactions: &[interaction],
                 settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
-                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250, host_travel_feedback: &[],
             },
         ).unwrap();
         assert_eq!(event.social_trust_updates[0].trust_milli, 900);
@@ -653,7 +656,7 @@ mod tests {
                 routine_minute: None, routine_disruptions: &[], routine_samples: None,
                 social_interactions: &[], settlement_ids: &[901],
                 settlement_transaction: Some(TransactionId(901)), action_catalog: None, object_positions: None,
-                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250, host_travel_feedback: &[],
             },
         ).unwrap();
         assert_eq!(event.settled_obligation_ids, vec![901]);
