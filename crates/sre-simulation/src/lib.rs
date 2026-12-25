@@ -530,7 +530,7 @@ mod tests {
             &BTreeSet::new(), PopulationTickOptions {
                 routine_minute: Some(500), routine_disruptions: &disruptions,
                 routine_samples: Some(&BTreeMap::from([(77, 100)])), social_interactions: &[],
-                settlement_ids: &[], settlement_transaction: None, action_catalog: None,
+                settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
             },
         ).unwrap();
         assert!(event.routine_executions.is_empty());
@@ -564,7 +564,7 @@ mod tests {
             &BTreeSet::new(), PopulationTickOptions {
                 routine_minute: Some(700), routine_disruptions: &[],
                 routine_samples: Some(&BTreeMap::new()), social_interactions: &[interaction],
-                settlement_ids: &[], settlement_transaction: None, action_catalog: None,
+                settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
             },
         ).unwrap();
         assert_eq!(event.social_trust_updates[0].trust_milli, 900);
@@ -585,7 +585,7 @@ mod tests {
             &BTreeSet::new(), PopulationTickOptions {
                 routine_minute: None, routine_disruptions: &[], routine_samples: None,
                 social_interactions: &[], settlement_ids: &[901],
-                settlement_transaction: Some(TransactionId(901)), action_catalog: None,
+                settlement_transaction: Some(TransactionId(901)), action_catalog: None, object_positions: None,
             },
         ).unwrap();
         assert_eq!(event.settled_obligation_ids, vec![901]);
