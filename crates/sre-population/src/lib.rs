@@ -692,7 +692,7 @@ impl HouseholdLedger {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub activities: NpcActivityLedger, pub actions: ActionRuntime, pub travel_purposes: BTreeMap<u64, TravelPurpose>, pub social_trust: SocialTrustLedger, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
+pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub activities: NpcActivityLedger, pub actions: ActionRuntime, pub objects: WorldObjectLedger, pub travel_purposes: BTreeMap<u64, TravelPurpose>, pub social_trust: SocialTrustLedger, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
 impl PopulationState {
     pub fn roster(&self) -> BTreeSet<NpcId> { self.npcs.values().filter(|npc| npc.alive).map(|npc| npc.id).collect() }
 
@@ -794,7 +794,7 @@ impl PopulationState {
     pub fn follow_npc(&self, owner: NpcId, tick: SimInstant, recent_limit: usize) -> Option<NpcFollowSnapshot> {
         if !self.roster().contains(&owner) { return None; }
         let mut snapshot = self.activities.follow(owner, tick, recent_limit);
-        snapshot.presence = self.presence.get(owner).cloned();
+        snapshot.presence = self.presence.get(owner).cloned();\n        snapshot.recent_object_events = self.objects.events(owner).filter(|event| event.tick <= tick).cloned().collect();
         snapshot.journey = self.travel.journeys()
             .filter(|journey| journey.owner == owner && journey.started_tick <= tick)
             .max_by_key(|journey| (journey.started_tick, journey.id))
@@ -882,7 +882,7 @@ pub enum PopulationError {
     #[error("household settlement batch must contain unique, non-empty IDs")] InvalidSettlementBatch,
     #[error(transparent)] Economy(#[from] sre_economy::EconomyError),
     #[error(transparent)] Activity(#[from] ActivityError),
-    #[error(transparent)] Action(#[from] ActionError),
+    #[error(transparent)] Action(#[from] ActionError),\n    #[error(transparent)] Object(#[from] ObjectError),
     #[error("action execution {0} did not produce its start event")] ActionEventMissing(u64),
     #[error("goal category must not be empty")] EmptyGoalCategory,
     #[error("goal progress and confidence must be in [0, 1000]")] InvalidGoalScale,
