@@ -28,6 +28,8 @@ pub struct ObjectApproachRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TravelNavigationRequest {
     pub command_id: u64,
+    /// Route edge index; the idempotency key is (command_id, leg_index).
+    pub leg_index: usize,
     pub owner: NpcId,
     pub destination: crate::LocationId,
     pub next_location: crate::LocationId,
@@ -48,6 +50,7 @@ pub struct HostMotionSnapshot {
 pub struct NpcFollowFrame {
     pub actor_id: u64,
     pub position: WorldPosition,
+    pub navigation: HostNavigationState,
     pub snapshot: NpcFollowSnapshot,
 }
 
@@ -104,7 +107,7 @@ pub fn dispatch_purposeful_travel<A: NpcMovementAdapter>(
     let vehicle = population.activities.active(owner)
         .is_some_and(|activity| activity.kind == ActivityKind::VehicleTravel);
     adapter.request_purposeful_travel(TravelNavigationRequest {
-        command_id: journey.id, owner, destination: journey.destination,
+        command_id: journey.id, leg_index: journey.edge_index, owner, destination: journey.destination,
         next_location, purpose, vehicle,
     })?;
     Ok(true)
@@ -130,7 +133,7 @@ where M: NpcMovementAdapter, O: NpcFollowObserver {
         .map_err(FollowAdapterError::Movement)?;
     observer.set_follow_target(Some(motion.actor_id)).map_err(FollowAdapterError::Observer)?;
     observer.publish_follow_frame(&NpcFollowFrame {
-        actor_id: motion.actor_id, position: motion.position, snapshot,
+        actor_id: motion.actor_id, position: motion.position, navigation: motion.navigation, snapshot,
     }).map_err(FollowAdapterError::Observer)?;
     Ok(true)
 }
@@ -245,6 +248,7 @@ mod tests {
         ).unwrap());
         assert_eq!(observer.target, Some(404));
         assert_eq!(observer.frames[0].position.x_mm, 1_500);
+        assert_eq!(observer.frames[0].navigation, HostNavigationState::Moving);
         assert!(observer.frames[0].snapshot.recent_object_events.iter()
             .any(|event| event.kind == crate::ObjectEventKind::Approaching));
         assert_eq!(movement.presented, 1);
