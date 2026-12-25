@@ -199,8 +199,48 @@ impl SimulationRuntime {
         let mut committed_event = None;
         let commit = self.runtime.execute_tick(target_tick, |state, events| {
             let schedule = state.population.schedule(target_tick, cadence)?;
+            let mut effective_travel_budgets = travel_budgets.clone();
+            let mut effective_closed_edges = closed_edges.clone();
+            let mut feedback_owners = BTreeSet::new();
+            for feedback in options.host_travel_feedback {
+                if !feedback_owners.insert(feedback.owner) {
+                    return Err(PopulationError::DuplicateHostTravelFeedback(feedback.owner));
+                }
+                let journey = state.population.travel.journeys()
+                    .find(|journey| journey.owner == feedback.owner && journey.id == feedback.journey_id)
+                    .ok_or(PopulationError::InvalidHostTravelFeedback(feedback.owner))?;
+                if journey.edge_index != feedback.edge_index {
+                    return Err(PopulationError::InvalidHostTravelFeedback(feedback.owner));
+                }
+                let edge = journey.edges.get(feedback.edge_index)
+                    .ok_or(PopulationError::InvalidHostTravelFeedback(feedback.owner))?;
+                let current_progress = journey.edge_progress;
+                let remaining = edge.cost_units.saturating_sub(current_progress);
+                let budget = match feedback.navigation {
+                    HostNavigationState::Moving => {
+                        if feedback.edge_progress_units < current_progress
+                            || feedback.edge_progress_units > edge.cost_units
+                        {
+                            return Err(PopulationError::InvalidHostTravelFeedback(feedback.owner));
+                        }
+                        feedback.edge_progress_units - current_progress
+                    }
+                    HostNavigationState::Arrived => {
+                        if feedback.edge_progress_units != edge.cost_units {
+                            return Err(PopulationError::InvalidHostTravelFeedback(feedback.owner));
+                        }
+                        remaining
+                    }
+                    HostNavigationState::Blocked | HostNavigationState::Cancelled => {
+                        effective_closed_edges.insert(edge.id);
+                        0
+                    }
+                    HostNavigationState::Idle => 0,
+                };
+                effective_travel_budgets.insert(feedback.owner, budget);
+            }
             let (travel, presence) = state.population.advance_travel_and_presence(
-                target_tick, travel_budgets, closed_edges,
+                target_tick, &effective_travel_budgets, &effective_closed_edges,
             )?;
             if options.object_interaction_radius_mm == 0
                 || options.object_interaction_progress_per_tick_milli == 0
