@@ -196,6 +196,62 @@ impl SimulationRuntime {
             let (travel, presence) = state.population.advance_travel_and_presence(
                 target_tick, travel_budgets, closed_edges,
             )?;
+            if options.object_interaction_radius_mm == 0
+                || options.object_interaction_progress_per_tick_milli == 0
+                || options.object_interaction_progress_per_tick_milli > 1_000
+            {
+                return Err(PopulationError::InvalidObjectInteractionPolicy);
+            }
+            // Host transforms are sampled from real actors and fed into this
+            // transaction. Arrival, range validation, progress and completion
+            // therefore advance only from physical feedback plus sim time.
+            for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
+                let Some(position) = options.object_positions.and_then(|positions| positions.get(owner)).copied() else {
+                    continue;
+                };
+                let has_reservation = state.population.objects.reservation_for(*owner).is_some();
+                let approaching = state.population.activities.active(*owner)
+                    .is_some_and(|activity| activity.status == sre_population::ActivityStatus::Approaching);
+                if has_reservation && approaching {
+                    match state.population.start_reserved_object_interaction(
+                        *owner, position, options.object_interaction_radius_mm, target_tick,
+                    ) {
+                        Ok(_) | Err(PopulationError::Object(ObjectError::NotInRange(_))) => {},
+                        Err(error) => return Err(error),
+                    }
+                }
+                let Some((progress_milli, last_progress_tick)) =
+                    state.population.objects.interaction_progress(*owner)
+                else {
+                    continue;
+                };
+                let Some(reservation) = state.population.objects.reservation_for(*owner) else {
+                    continue;
+                };
+                let Some(object) = state.population.objects.get(reservation.object) else {
+                    continue;
+                };
+                let radius_squared = u128::from(options.object_interaction_radius_mm)
+                    .saturating_mul(u128::from(options.object_interaction_radius_mm));
+                if position.distance_squared_mm(object.position) > radius_squared {
+                    state.population.interrupt_object_interaction(
+                        *owner, target_tick, "NPC left the physical interaction range",
+                    )?;
+                    continue;
+                }
+                let elapsed_ticks = target_tick.ticks().saturating_sub(last_progress_tick.ticks());
+                if elapsed_ticks == 0 {
+                    continue;
+                }
+                let increment = u64::from(options.object_interaction_progress_per_tick_milli)
+                    .saturating_mul(elapsed_ticks);
+                let next_progress = (u64::from(progress_milli).saturating_add(increment))
+                    .min(1_000) as u16;
+                state.population.advance_object_interaction(*owner, target_tick, next_progress)?;
+                if next_progress == 1_000 {
+                    state.population.complete_object_interaction(*owner, target_tick)?;
+                }
+            }
             let mut goal_choices = Vec::new();
             for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
                 let choice_and_category = if let Some(npc) = state.population.npcs.get(owner) {
