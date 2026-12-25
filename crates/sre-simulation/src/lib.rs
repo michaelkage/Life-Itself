@@ -200,7 +200,7 @@ impl SimulationRuntime {
         let commit = self.runtime.execute_tick(target_tick, |state, events| {
             let schedule = state.population.schedule(target_tick, cadence)?;
             let mut effective_travel_budgets = travel_budgets.clone();
-            let mut effective_closed_edges = closed_edges.clone();
+            let effective_closed_edges = closed_edges.clone();
             let mut feedback_owners = BTreeSet::new();
             for feedback in options.host_travel_feedback {
                 if !feedback_owners.insert(feedback.owner) {
