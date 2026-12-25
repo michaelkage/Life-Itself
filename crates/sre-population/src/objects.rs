@@ -100,6 +100,8 @@ pub enum ObjectEventKind { Discovered, Reserved, Approaching, Arrived, Started, 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorldObjectEvent {
     pub id: u64,
+    /// Reservation command identity used to cancel/reconcile host navigation.
+    pub reservation_id: u64,
     pub npc: NpcId,
     pub object: WorldObjectId,
     pub tick: SimInstant,
@@ -292,25 +294,29 @@ impl WorldObjectLedger {
 
     fn complete_interaction_inner(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
-        let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
-        let last_progress_tick = match &object.interaction {
-            ObjectInteractionState::InProgress { npc: owner, reservation_id, last_progress_tick, progress_milli: 1_000, .. }
-                if *owner == npc && *reservation_id == reservation.id => *last_progress_tick,
-            _ => return Err(ObjectError::InteractionNotComplete(npc)),
-        };
-        if tick < last_progress_tick { return Err(ObjectError::InvalidProgress); }
-        if reservation.capability == InteractionCapability::Take {
-            if let Some(quantity) = object.quantity.as_mut() {
-                *quantity = quantity.checked_sub(1).ok_or(ObjectError::ObjectOutOfStock(object.id))?;
-                if *quantity == 0 { object.availability = ObjectAvailability::Unavailable; }
+        let (id, name, position) = {
+            let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+            let last_progress_tick = match &object.interaction {
+                ObjectInteractionState::InProgress { npc: owner, reservation_id, last_progress_tick, progress_milli: 1_000, .. }
+                    if *owner == npc && *reservation_id == reservation.id => *last_progress_tick,
+                _ => return Err(ObjectError::InteractionNotComplete(npc)),
+            };
+            if tick < last_progress_tick { return Err(ObjectError::InvalidProgress); }
+            if reservation.capability == InteractionCapability::Take {
+                if let Some(quantity) = object.quantity.as_mut() {
+                    *quantity = quantity.checked_sub(1).ok_or(ObjectError::ObjectOutOfStock(object.id))?;
+                    if *quantity == 0 { object.availability = ObjectAvailability::Unavailable; }
+                }
             }
-        }
-        object.interaction = ObjectInteractionState::Available;
-        let id = object.id;
-        let name = object.name.clone();
-        let position = object.position;
+            object.interaction = ObjectInteractionState::Available;
+            (object.id, object.name.clone(), object.position)
+        };
+        let event = self.emit(
+            npc, id, tick, ObjectEventKind::Completed, reservation.capability,
+            format!("completed {:?} interaction with {name}", reservation.capability), position, 1_000,
+        )?;
         self.reservations.remove(&reservation.id);
-        self.emit(npc, id, tick, ObjectEventKind::Completed, reservation.capability, format!("completed {:?} interaction with {name}", reservation.capability), position, 1_000)
+        Ok(event)
     }
 
     pub fn interrupt_interaction(&mut self, npc: NpcId, tick: SimInstant, reason: &str) -> Result<WorldObjectEvent, ObjectError> {
@@ -323,11 +329,17 @@ impl WorldObjectLedger {
     fn interrupt_interaction_inner(&mut self, npc: NpcId, tick: SimInstant, reason: &str) -> Result<WorldObjectEvent, ObjectError> {
         if reason.trim().is_empty() { return Err(ObjectError::EmptyDescription); }
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
-        let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
-        object.interaction = ObjectInteractionState::Available;
-        let position = object.position;
+        let position = {
+            let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+            object.interaction = ObjectInteractionState::Available;
+            object.position
+        };
+        let event = self.emit(
+            npc, reservation.object, tick, ObjectEventKind::Interrupted,
+            reservation.capability, reason.to_owned(), position, 0,
+        )?;
         self.reservations.remove(&reservation.id);
-        self.emit(npc, reservation.object, tick, ObjectEventKind::Interrupted, reservation.capability, reason.to_owned(), position, 0)
+        Ok(event)
     }
 
     pub fn set_availability(&mut self, id: WorldObjectId, availability: ObjectAvailability, tick: SimInstant) -> Result<(), ObjectError> {
@@ -338,23 +350,30 @@ impl WorldObjectLedger {
     }
 
     fn set_availability_inner(&mut self, id: WorldObjectId, availability: ObjectAvailability, tick: SimInstant) -> Result<(), ObjectError> {
-        let object = self.objects.get_mut(&id).ok_or(ObjectError::UnknownObject(id))?;
-        object.availability = availability;
-        if availability != ObjectAvailability::Available {
-            if let Some((npc, reservation_id)) = match &object.interaction {
-                ObjectInteractionState::Reserved { npc, reservation_id, .. }
-                | ObjectInteractionState::Approaching { npc, reservation_id, .. }
-                | ObjectInteractionState::InProgress { npc, reservation_id, .. } => Some((*npc, *reservation_id)),
-                ObjectInteractionState::Available => None,
-            } {
-                let name = object.name.clone();
-                let position = object.position;
-                self.reservations.remove(&reservation_id);
-                object.interaction = ObjectInteractionState::Available;
-                let event = self.emit(npc, id, tick, ObjectEventKind::BecameUnavailable, InteractionCapability::Inspect,
-                    format!("{name} became unavailable; reservation released"), position, 0)?;
-                let _ = event;
+        let pending = {
+            let object = self.objects.get_mut(&id).ok_or(ObjectError::UnknownObject(id))?;
+            object.availability = availability;
+            if availability != ObjectAvailability::Available {
+                match &object.interaction {
+                    ObjectInteractionState::Reserved { npc, reservation_id, .. }
+                    | ObjectInteractionState::Approaching { npc, reservation_id, .. }
+                    | ObjectInteractionState::InProgress { npc, reservation_id, .. } => {
+                        let pending = (*npc, *reservation_id, object.name.clone(), object.position);
+                        object.interaction = ObjectInteractionState::Available;
+                        Some(pending)
+                    }
+                    ObjectInteractionState::Available => None,
+                }
+            } else {
+                None
             }
+        };
+        if let Some((npc, reservation_id, name, position)) = pending {
+            let _event = self.emit(
+                npc, id, tick, ObjectEventKind::BecameUnavailable, InteractionCapability::Inspect,
+                format!("{name} became unavailable; reservation released"), position, 0,
+            )?;
+            self.reservations.remove(&reservation_id);
         }
         Ok(())
     }
@@ -368,7 +387,9 @@ impl WorldObjectLedger {
         if description.trim().is_empty() { return Err(ObjectError::EmptyDescription); }
         let next = self.next_event_id.get(&npc).copied().unwrap_or(1);
         let following = next.checked_add(1).ok_or(ObjectError::EventIdExhausted(npc))?;
-        let event = WorldObjectEvent { id: next, npc, object, tick, kind, capability, description, position, progress_milli };
+        let reservation_id = self.reservation_for(npc).map(|reservation| reservation.id)
+            .ok_or(ObjectError::NoReservation(npc))?;
+        let event = WorldObjectEvent { id: next, reservation_id, npc, object, tick, kind, capability, description, position, progress_milli };
         self.events.insert((npc, next), event.clone());
         self.next_event_id.insert(npc, following);
         Ok(event)
