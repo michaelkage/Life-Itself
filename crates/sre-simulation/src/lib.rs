@@ -231,10 +231,7 @@ impl SimulationRuntime {
                         }
                         remaining
                     }
-                    HostNavigationState::Blocked | HostNavigationState::Cancelled => {
-                        effective_closed_edges.insert(edge.id);
-                        0
-                    }
+                    HostNavigationState::Blocked | HostNavigationState::Cancelled => 0
                     HostNavigationState::Idle => 0,
                 };
                 effective_travel_budgets.insert(feedback.owner, budget);
@@ -886,7 +883,8 @@ mod tests {
         runtime.execute_population_tick_with_households(
             SimInstant::from_ticks(2), &LodCadence::default(), &budgets, &BTreeSet::new(), options,
         ).unwrap();
-        assert_eq!(runtime.state().population.travel.journey(930).unwrap().status, JourneyStatus::Blocked);
+        assert_eq!(runtime.state().population.travel.journey(930).unwrap().status, JourneyStatus::Travelling);
+        assert_eq!(runtime.state().population.travel.journey(930).unwrap().edge_progress, 4);
 
         let resumed = [HostTravelFeedback {
             owner: NpcId(93), journey_id: 930, edge_index: 0,
