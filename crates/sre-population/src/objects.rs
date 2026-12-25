@@ -296,6 +296,8 @@ impl WorldObjectLedger {
         Ok(())
     }
 
+    // Event construction intentionally keeps the complete immutable evidence tuple together.
+    #[allow(clippy::too_many_arguments)]
     fn emit(
         &mut self, npc: NpcId, object: WorldObjectId, tick: SimInstant, kind: ObjectEventKind,
         capability: InteractionCapability, description: String, position: WorldPosition, progress_milli: u16,
