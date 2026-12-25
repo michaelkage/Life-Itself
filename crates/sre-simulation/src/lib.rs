@@ -45,7 +45,7 @@ impl SimulationState {
 pub enum SimulationEvent {
     EconomyTransaction(LedgerTransaction),
     World(WorldEvent),
-    PopulationTick(PopulationTickEvent),
+    PopulationTick(Box<PopulationTickEvent>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -258,7 +258,7 @@ impl SimulationRuntime {
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 63) | tick),
                 order: event_order(target_tick, 30, sre_core::EntityId::new(0), 0),
-                payload: SimulationEvent::PopulationTick(payload.clone()),
+                payload: SimulationEvent::PopulationTick(Box::new(payload.clone())),
             });
             committed_event = Some(payload);
             Ok::<_, PopulationError>(())
