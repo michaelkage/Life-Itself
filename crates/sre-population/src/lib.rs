@@ -14,6 +14,8 @@ pub mod activity;
 pub use activity::*;
 pub mod actions;
 pub use actions::*;
+pub mod objects;
+pub use objects::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
