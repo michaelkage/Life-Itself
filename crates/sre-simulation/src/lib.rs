@@ -15,7 +15,7 @@ use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, LodCadence, NpcId, NpcPresence, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance};
+use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, LodCadence, NpcId, NpcPresence, ObjectError, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -59,7 +59,7 @@ pub struct PopulationTickEvent {
     pub household_transaction: Option<TransactionId>,
     pub routine_executions: Vec<RoutineExecution>,
     pub social_trust_updates: Vec<SocialTrustState>,
-    pub action_events: Vec<ActionEvent>,
+    pub action_events: Vec<ActionEvent>,\n    pub object_events: Vec<WorldObjectEvent>,
 }
 
 pub struct PopulationTickOptions<'a> {
@@ -69,12 +69,12 @@ pub struct PopulationTickOptions<'a> {
     pub social_interactions: &'a [SocialInteraction],
     pub settlement_ids: &'a [u64],
     pub settlement_transaction: Option<TransactionId>,
-    pub action_catalog: Option<&'a ActionCatalog>,
+    pub action_catalog: Option<&'a ActionCatalog>,\n    /// Live actor positions supplied by the engine adapter for spatial object selection.\n    pub object_positions: Option<&'a BTreeMap<NpcId, WorldPosition>>,
 }
 impl<'a> PopulationTickOptions<'a> {
     pub fn empty() -> Self {
         Self { routine_minute: None, routine_disruptions: &[], routine_samples: None,
-            social_interactions: &[], settlement_ids: &[], settlement_transaction: None, action_catalog: None }
+            social_interactions: &[], settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None }
     }
 }
 
@@ -198,14 +198,27 @@ impl SimulationRuntime {
                 } else { None };
                 if let Some((choice, category)) = choice_and_category {
                     if let Some(catalog) = options.action_catalog {
-                        let can_plan = state.population.actions.state(*owner)
-                            .is_some_and(|action| action.active.is_none() && action.plan.is_none());
-                        if can_plan {
-                            if let Some(targets) = catalog.target_for_goal(&category) {
-                                match state.population.plan_npc_actions(*owner, choice.goal_id, targets, target_tick, catalog, 256) {
-                                    Ok(_) => {},
-                                    Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
-                                    Err(error) => return Err(error),
+                        let object_capability = catalog.object_target_for_goal(&category);
+                        if let (Some(_), Some(positions)) = (object_capability, options.object_positions) {
+                            if let Some(position) = positions.get(owner).copied() {
+                                if state.population.activities.active(*owner).is_none() {
+                                    match state.population.identify_object_for_active_goal(*owner, choice.goal_id, position, target_tick, catalog) {
+                                        Ok(_) => {},
+                                        Err(PopulationError::Object(ObjectError::NoUsableObject(_))) => {},
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                            }
+                        } else if object_capability.is_none() {
+                            let can_plan = state.population.actions.state(*owner)
+                                .is_some_and(|action| action.active.is_none() && action.plan.is_none());
+                            if can_plan {
+                                if let Some(targets) = catalog.target_for_goal(&category) {
+                                    match state.population.plan_npc_actions(*owner, choice.goal_id, targets, target_tick, catalog, 256) {
+                                        Ok(_) => {},
+                                        Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
+                                        Err(error) => return Err(error),
+                                    }
                                 }
                             }
                         }
@@ -217,6 +230,9 @@ impl SimulationRuntime {
                 let action_owners = schedule.owners_due(PopulationSubsystem::Actions).iter().copied().collect();
                 state.population.advance_npc_actions(target_tick, &action_owners, catalog)?
             } else { Vec::new() };
+            let object_events = schedule.owners_due(PopulationSubsystem::Decisions).iter()
+                .flat_map(|owner| state.population.objects.events(*owner).filter(|event| event.tick == target_tick).cloned())
+                .collect();
             let social_owners = schedule.owners_due(PopulationSubsystem::Social).iter().copied().collect();
             let social_trust_updates = state.population.apply_social_interactions(target_tick, &social_owners, options.social_interactions)?;
             // Routine definitions are intent/preferences only. They never
@@ -234,7 +250,7 @@ impl SimulationRuntime {
             let payload = PopulationTickEvent {
                 tick: target_tick, schedule, travel, presence, goal_choices,
                 settled_obligation_ids, household_transaction: options.settlement_transaction, routine_executions,
-                social_trust_updates, action_events,
+                social_trust_updates, action_events, object_events,
             };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 63) | tick),
