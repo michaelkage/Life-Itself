@@ -783,6 +783,22 @@ impl PopulationState {
         Ok(reservation)
     }
 
+    /// Resolves an active goal's declared object capability and selects a
+    /// usable target. No object type is guessed from a routine label.
+    pub fn identify_object_for_active_goal(
+        &mut self, owner: NpcId, goal: GoalId, position: WorldPosition,
+        tick: SimInstant, catalog: &ActionCatalog,
+    ) -> Result<ObjectReservation, PopulationError> {
+        let record = self.npcs.get(&owner).filter(|npc| npc.alive).ok_or(PopulationError::RosterMismatch)?;
+        let goal_record = record.goals.get(goal).ok_or(PopulationError::UnknownGoal(goal))?;
+        if goal_record.owner != owner || goal_record.status != GoalStatus::Active {
+            return Err(PopulationError::GoalNotMutable(goal));
+        }
+        let capability = catalog.object_target_for_goal(&goal_record.category)
+            .ok_or(PopulationError::GoalHasNoObjectTarget(goal))?;
+        self.identify_and_approach_object(owner, position, capability, ActivityPurpose::Goal(goal), tick)
+    }
+
     /// Starts the reserved interaction only after the host reports the NPC
     /// physically arrived inside the object's interaction radius.
     pub fn start_reserved_object_interaction(
@@ -983,6 +999,7 @@ pub enum PopulationError {
     #[error("goal {goal:?} references unknown prerequisite {dependency:?}")] UnknownGoalDependency { goal: GoalId, dependency: GoalId },
     #[error("goal dependency cycle involving {0:?}")] GoalDependencyCycle(GoalId),
     #[error("goal {0:?} is not mutable in its current state")] GoalNotMutable(GoalId),
+    #[error("goal {0:?} has no declared world-object capability")] GoalHasNoObjectTarget(GoalId),
     #[error("social trust prior is invalid")] InvalidSocialTrustPrior,
     #[error("social interaction {0} is invalid")] InvalidSocialInteraction(u64),
     #[error("social interaction {0} conflicts with existing history")] ConflictingSocialInteraction(u64),
@@ -1284,6 +1301,35 @@ mod tests {
         assert_eq!(followed.latest_activity.unwrap().status, ActivityStatus::Completed);
         assert!(followed.recent_object_events.iter().any(|event| event.kind == ObjectEventKind::Completed));
         assert!(state.objects.reservation_for(NpcId(1)).is_none());
+    }
+
+
+    #[test]
+    fn active_goal_selects_a_usable_object_through_declared_capability() {
+        let mut state = PopulationState::default();
+        let mut record = npc(1, PopulationTier::Full);
+        record.goals.add(NpcGoal {
+            id: GoalId(7), owner: NpcId(1), category: "rest".into(), priority_milli: 500,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        state.npcs.insert(NpcId(1), record);
+        state.objects.register(WorldObject {
+            id: WorldObjectId(70), kind: WorldObjectKind::Chair, name: "bench".into(),
+            location: LocationId(7), position: WorldPosition { x_mm: 500, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_goal_object_target("rest", InteractionCapability::Sit).unwrap();
+        let reservation = state.identify_object_for_active_goal(
+            NpcId(1), GoalId(7), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            SimInstant::ZERO, &catalog,
+        ).unwrap();
+        assert_eq!(reservation.object, WorldObjectId(70));
+        assert_eq!(state.activities.active(NpcId(1)).unwrap().purpose, ActivityPurpose::Goal(GoalId(7)));
     }
 
 }
