@@ -1368,6 +1368,36 @@ mod tests {
     }
 
     #[test]
+    fn item_pickup_inventory_overflow_rolls_back_world_stock_and_activity() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(92), npc(92, PopulationTier::Full));
+        state.actions.set_inventory(NpcId(92), BTreeMap::from([(902, u32::MAX)])).unwrap();
+        state.objects.register(WorldObject {
+            id: WorldObjectId(902), kind: WorldObjectKind::Item, name: "rare item".into(),
+            location: LocationId(9), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Take]),
+            interaction: ObjectInteractionState::Available, quantity: Some(1),
+        }).unwrap();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        state.identify_and_approach_object(
+            NpcId(92), origin, InteractionCapability::Take,
+            ActivityPurpose::Need("collect".into()), SimInstant::ZERO,
+        ).unwrap();
+        state.start_reserved_object_interaction(NpcId(92), origin, 100, SimInstant::from_ticks(1)).unwrap();
+        state.advance_object_interaction(NpcId(92), SimInstant::from_ticks(2), 1_000).unwrap();
+        let before_activity = state.activities.active(NpcId(92)).cloned();
+        assert!(matches!(
+            state.complete_object_interaction(NpcId(92), SimInstant::from_ticks(2)),
+            Err(PopulationError::Action(ActionError::InventoryOverflow(902)))
+        ));
+        assert_eq!(state.objects.get(WorldObjectId(902)).unwrap().quantity, Some(1));
+        assert!(state.objects.reservation_for(NpcId(92)).is_some());
+        assert_eq!(state.activities.active(NpcId(92)).cloned(), before_activity);
+        assert_eq!(state.actions.state(NpcId(92)).unwrap().inventory.get(&902), Some(&u32::MAX));
+    }
+
+    #[test]
     fn active_goal_selects_a_usable_object_through_declared_capability() {
         let mut state = PopulationState::default();
         let mut record = npc(1, PopulationTier::Full);
