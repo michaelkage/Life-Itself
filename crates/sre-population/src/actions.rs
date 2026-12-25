@@ -55,9 +55,42 @@ pub struct ActionCatalog {
     definitions: BTreeMap<ActionId, ActionDefinition>,
     #[serde(default)]
     goal_targets: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    inventory_effects: BTreeMap<ActionId, Vec<InventoryEffect>>,
+}
+
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum InventoryEffectKind { Consume, Produce }
+
+/// A concrete item transfer caused by a completed physical action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InventoryEffect {
+    pub item_id: u64,
+    pub quantity: u32,
+    pub kind: InventoryEffectKind,
+}
+
+impl InventoryEffect {
+    fn validate(self) -> Result<(), ActionError> {
+        if self.item_id == 0 || self.quantity == 0 { return Err(ActionError::InvalidInventoryEffect); }
+        Ok(())
+    }
 }
 
 impl ActionCatalog {
+    pub fn bind_inventory_effects(&mut self, action: ActionId, effects: Vec<InventoryEffect>) -> Result<(), ActionError> {
+        if !self.definitions.contains_key(&action) { return Err(ActionError::UnknownAction(action)); }
+        if effects.is_empty() || effects.iter().any(|effect| effect.validate().is_err()) {
+            return Err(ActionError::InvalidInventoryEffect);
+        }
+        if self.inventory_effects.contains_key(&action) { return Err(ActionError::DuplicateInventoryBinding(action)); }
+        self.inventory_effects.insert(action, effects);
+        Ok(())
+    }
+    pub fn inventory_effects(&self, action: ActionId) -> &[InventoryEffect] {
+        self.inventory_effects.get(&action).map(Vec::as_slice).unwrap_or(&[])
+    }
     pub fn register(&mut self, definition: ActionDefinition) -> Result<(), ActionError> {
         definition.validate()?;
         if self.definitions.contains_key(&definition.id) { return Err(ActionError::DuplicateDefinition(definition.id)); }
@@ -140,6 +173,8 @@ pub struct ActiveAction {
 pub struct NpcActionState {
     pub facts: BTreeSet<String>,
     pub resources: BTreeMap<ResourceId, u32>,
+    #[serde(default)]
+    pub inventory: BTreeMap<u64, u32>,
     pub plan: Option<ActionPlan>,
     pub active: Option<ActiveAction>,
     pub completed_executions: BTreeSet<u64>,
@@ -166,6 +201,14 @@ impl ActionRuntime {
         if state.active.is_some() || state.plan.is_some() { return Err(ActionError::StateInUse(owner)); }
         state.facts = facts;
         state.resources = resources;
+        Ok(())
+    }
+
+    pub fn set_inventory(&mut self, owner: NpcId, inventory: BTreeMap<u64, u32>) -> Result<(), ActionError> {
+        if inventory.iter().any(|(item, _)| *item == 0) { return Err(ActionError::InvalidInventoryEffect); }
+        let state = self.npcs.entry(owner).or_default();
+        if state.active.is_some() || state.plan.is_some() { return Err(ActionError::StateInUse(owner)); }
+        state.inventory = inventory;
         Ok(())
     }
 
@@ -232,7 +275,10 @@ impl ActionRuntime {
         let preconditions_hold = definition.preconditions.is_subset(&state.facts);
         let resources_available = definition.resource_costs.iter()
             .all(|(resource, cost)| state.resources.get(resource).copied().unwrap_or(0) >= *cost);
-        if !preconditions_hold || !resources_available {
+        let inventory_available = catalog.inventory_effects(action_id).iter()
+            .filter(|effect| effect.kind == InventoryEffectKind::Consume)
+            .all(|effect| state.inventory.get(&effect.item_id).copied().unwrap_or(0) >= effect.quantity);
+        if !preconditions_hold || !resources_available || !inventory_available {
             self.npcs.get_mut(&owner).expect("state exists").plan = None;
             self.emit(ActionEventDraft {
                 owner, tick, kind: ActionEventKind::Interrupted, execution_id: None,
@@ -302,6 +348,15 @@ impl ActionRuntime {
         let state = self.npcs.get_mut(&owner).expect("state exists");
         for fact in &definition.remove_effects { state.facts.remove(fact); }
         state.facts.extend(definition.add_effects.iter().cloned());
+        for effect in catalog.inventory_effects(active.action_id) {
+            let current = state.inventory.get(&effect.item_id).copied().unwrap_or(0);
+            let next = match effect.kind {
+                InventoryEffectKind::Consume => current.checked_sub(effect.quantity).ok_or(ActionError::InventoryUnderflow(effect.item_id))?,
+                InventoryEffectKind::Produce => current.checked_add(effect.quantity).ok_or(ActionError::InventoryOverflow(effect.item_id))?,
+            };
+            if next == 0 { state.inventory.remove(&effect.item_id); }
+            else { state.inventory.insert(effect.item_id, next); }
+        }
         state.active = None;
         state.completed_executions.insert(active.execution_id);
         let plan_finished = if let Some(plan) = state.plan.as_mut() {
@@ -341,6 +396,10 @@ pub enum ActionError {
     #[error("action definition {0:?} is invalid")] InvalidDefinition(ActionId),
     #[error("action definition {0:?} already exists")] DuplicateDefinition(ActionId),
     #[error("goal-to-action target binding is invalid")] InvalidGoalBinding,
+    #[error("inventory effect is invalid")] InvalidInventoryEffect,
+    #[error("action {0:?} already has inventory effects bound")] DuplicateInventoryBinding(ActionId),
+    #[error("inventory item {0} quantity would become negative")] InventoryUnderflow(u64),
+    #[error("inventory item {0} quantity overflowed")] InventoryOverflow(u64),
     #[error("goal category {0} already has an action target binding")] DuplicateGoalBinding(String),
     #[error("NPC {0:?} action state is in use")] StateInUse(NpcId),
     #[error("NPC {0:?} has no action state")] UnknownNpc(NpcId),
@@ -413,6 +472,25 @@ mod tests {
         assert_eq!(goals.get(GoalId(1)).unwrap().status, GoalStatus::Completed);
         assert_eq!(activities.history(NpcId(1)).count(), 1);
         assert!(runtime.state(NpcId(1)).unwrap().plan.is_none());
+    }
+
+
+    #[test]
+    fn completed_action_commits_concrete_inventory_consumption_and_production() {
+        let mut catalog = catalog();
+        catalog.bind_inventory_effects(ActionId(1), vec![
+            InventoryEffect { item_id: 10, quantity: 1, kind: InventoryEffectKind::Consume },
+            InventoryEffect { item_id: 20, quantity: 1, kind: InventoryEffectKind::Produce },
+        ]).unwrap();
+        let mut runtime = ActionRuntime::default();
+        runtime.set_initial_state(NpcId(1), BTreeSet::from(["has_food".into()]), BTreeMap::from([(ResourceId(1), 1)])).unwrap();
+        runtime.set_inventory(NpcId(1), BTreeMap::from([(10, 2)])).unwrap();
+        runtime.plan(NpcId(1), GoalId(1), &BTreeSet::from(["meal_ready".into()]), SimInstant::ZERO, &catalog, 32).unwrap();
+        let mut activities = NpcActivityLedger::default();
+        let mut goals = goals();
+        runtime.start_next(NpcId(1), SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
+        runtime.advance(NpcId(1), SimInstant::from_ticks(3), &catalog, &mut activities, &mut goals).unwrap();
+        assert_eq!(runtime.state(NpcId(1)).unwrap().inventory, BTreeMap::from([(10, 1), (20, 1)]));
     }
 
     #[test]
