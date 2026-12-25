@@ -42,7 +42,7 @@ The existing routine definitions and routine-resolution ledger are retained as c
 - A routine label such as `work` or `eat` is not proof that work or eating occurred.
 - Routine preferences should eventually influence goal/action selection as soft constraints; current Rust routine resolution is not yet replaced by that planner.
 
-The next implementation step is deterministic multi-tick action planning and execution. Actions will validate live preconditions, reserve resources, make observable progress, and complete/interupt through world evidence. Routine preferences may later become soft inputs to this process, not a separate job scheduler. The legacy explicit routine-resolution API is not called by the simulation tick.
+Deterministic multi-tick action planning and execution are now implemented. Actions validate live preconditions, reserve resources, make observable progress, and commit effects only on completion. Routine preferences remain inert unless a goal/action policy explicitly consumes them; they are not a separate job scheduler. The legacy explicit routine-resolution API is not called by the simulation tick.
 
 ## Follow-view contract
 
@@ -75,7 +75,7 @@ The population crate now includes an action catalog, bounded deterministic plann
 - The population tick advances action execution only for the Actions LOD batch. Active actions therefore progress in simulation time, not via wall-clock timers.
 - The simulation composition root accepts an immutable action catalog for the tick and records action events inside the same whole-tick transaction. A later stage failure rolls back action progress, effects, resource reservations, goals, and activity evidence with the rest of population state.
 
-The planner does not invent facts, locations, routes, or world effects. A host/gameplay layer must provide the NPC's current symbolic facts and available resources, define valid actions, and connect completed symbolic effects to concrete world/economy/inventory adapters. This increment supplies the deterministic planning/execution core, not a complete human-level planner or Unreal animation/physics implementation.
+The planner does not invent facts, locations, routes, or world effects. A host/gameplay layer must provide the NPC's current symbolic facts and available resources, define valid actions, and connect completed symbolic effects to concrete world/economy/inventory adapters. This increment supplies the deterministic planning/execution core and the first concrete world-object interaction path, not a complete human-level planner or Unreal animation/physics implementation.
 
 Routine definitions remain intent/preference inputs only. They do not directly start actions. The action catalog and decision layer must translate needs/goals into plans; the Actions LOD batch advances those plans.
 
@@ -90,7 +90,7 @@ The action catalog can bind a typed inventory consequence to a registered action
 - Inventory state is serialized with the action runtime and therefore participates in whole-tick rollback and checkpoints.
 - Catalog bindings are declarative action consequences, not scheduled jobs.
 
-This is the first concrete bridge from symbolic action completion to an owned world resource. It does not yet implement spatial object reservation, hand/prop animation, physical collision, or engine actor interaction. Those require world object identities and a host presentation/physics adapter; a symbolic inventory update must not be represented as a rendered pickup animation.
+This is the first concrete bridge from symbolic action completion to an owned world resource. Spatial object identity, ownership, availability, exclusive reservations, approach state, interaction progress, finite item stock, and follow-visible outcomes are now implemented in the population object ledger. Physical collision, pathfinding, hand/prop animation, and engine actor interaction still require host adapters; a symbolic inventory or object update must not be represented as a rendered pickup animation.
 
 
 ## Spatial objects, reservations and real interactions
