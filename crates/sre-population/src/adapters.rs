@@ -72,7 +72,7 @@ pub trait NpcMovementAdapter {
     /// Implementations must deduplicate commands by command_id.
     fn request_object_approach(&mut self, request: ObjectApproachRequest) -> Result<(), Self::Error>;
     /// Stop a previously requested approach when its reservation terminates.
-    fn cancel_object_approach(&mut self, owner: NpcId, object: WorldObjectId) -> Result<(), Self::Error>;
+    fn cancel_object_approach(&mut self, owner: NpcId, object: WorldObjectId, reservation_id: u64) -> Result<(), Self::Error>;
 
     /// Follow the persisted route leg and supplied purpose. Vehicle use is
     /// never authorized by this adapter without the simulation's journey.
@@ -123,7 +123,7 @@ pub fn dispatch_object_terminal_event<A: NpcMovementAdapter>(
             | ObjectEventKind::ReservationReleased
             | ObjectEventKind::BecameUnavailable
     ) {
-        adapter.cancel_object_approach(event.npc, event.object)?;
+        adapter.cancel_object_approach(event.npc, event.object, event.reservation_id)?;
         return Ok(true);
     }
     Ok(false)
@@ -193,7 +193,7 @@ mod tests {
     #[derive(Default)]
     struct MockMovement {
         object_requests: Vec<ObjectApproachRequest>,
-        cancelled: Vec<(NpcId, WorldObjectId)>,
+        cancelled: Vec<(NpcId, WorldObjectId, u64)>,
         travel_requests: Vec<TravelNavigationRequest>,
         motion: Option<HostMotionSnapshot>,
         presented: usize,
@@ -204,8 +204,8 @@ mod tests {
             self.object_requests.push(request);
             Ok(())
         }
-        fn cancel_object_approach(&mut self, owner: NpcId, object: WorldObjectId) -> Result<(), Self::Error> {
-            self.cancelled.push((owner, object));
+        fn cancel_object_approach(&mut self, owner: NpcId, object: WorldObjectId, reservation_id: u64) -> Result<(), Self::Error> {
+            self.cancelled.push((owner, object, reservation_id));
             Ok(())
         }
         fn request_purposeful_travel(&mut self, request: TravelNavigationRequest) -> Result<(), Self::Error> {
@@ -278,14 +278,14 @@ mod tests {
     #[test]
     fn terminal_object_evidence_cancels_stale_host_navigation() {
         let event = WorldObjectEvent {
-            id: 1, npc: NpcId(4), object: WorldObjectId(40),
+            id: 1, reservation_id: 99, npc: NpcId(4), object: WorldObjectId(40),
             tick: sre_core::SimInstant::from_ticks(2), kind: ObjectEventKind::Interrupted,
             capability: InteractionCapability::Sit, description: "reservation released".into(),
             position: WorldPosition { x_mm: 4_000, y_mm: 0, z_mm: 0 }, progress_milli: 0,
         };
         let mut movement = MockMovement::default();
         assert!(dispatch_object_terminal_event(&event, &mut movement).unwrap());
-        assert_eq!(movement.cancelled, vec![(NpcId(4), WorldObjectId(40))]);
+        assert_eq!(movement.cancelled, vec![(NpcId(4), WorldObjectId(40), 99)]);
     }
 
     #[test]
