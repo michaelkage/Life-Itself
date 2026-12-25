@@ -16,6 +16,8 @@ pub mod actions;
 pub use actions::*;
 pub mod objects;
 pub use objects::*;
+pub mod adapters;
+pub use adapters::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -1322,6 +1324,34 @@ mod tests {
         assert!(state.objects.reservation_for(NpcId(1)).is_none());
     }
 
+
+    #[test]
+    fn completed_item_interaction_transfers_world_stock_into_npc_inventory() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(91), npc(91, PopulationTier::Full));
+        let mut item = WorldObject {
+            id: WorldObjectId(901), kind: WorldObjectKind::Item, name: "apple".into(),
+            location: LocationId(9), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Take]),
+            interaction: ObjectInteractionState::Available, quantity: Some(1),
+        };
+        item.quantity = Some(1);
+        state.objects.register(item).unwrap();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        state.identify_and_approach_object(
+            NpcId(91), origin, InteractionCapability::Take,
+            ActivityPurpose::Need("eat".into()), SimInstant::ZERO,
+        ).unwrap();
+        state.start_reserved_object_interaction(NpcId(91), origin, 100, SimInstant::from_ticks(1)).unwrap();
+        state.advance_object_interaction(NpcId(91), SimInstant::from_ticks(2), 1_000).unwrap();
+        let event = state.complete_object_interaction(NpcId(91), SimInstant::from_ticks(2)).unwrap();
+        assert_eq!(event.kind, ObjectEventKind::Completed);
+        assert_eq!(state.objects.get(WorldObjectId(901)).unwrap().quantity, Some(0));
+        let action_state = state.actions.state(NpcId(91)).unwrap();
+        assert_eq!(action_state.inventory.get(&901), Some(&1));
+        assert!(action_state.facts.contains("object/901/interaction/take"));
+    }
 
     #[test]
     fn active_goal_selects_a_usable_object_through_declared_capability() {
