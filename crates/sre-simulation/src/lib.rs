@@ -303,7 +303,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, HouseholdId, HouseholdObligation, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney};
+    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -677,6 +677,49 @@ mod tests {
         assert_eq!(runtime.state().population.npcs[&NpcId(50)].goals.get(GoalId(50)).unwrap().status, GoalStatus::Completed);
         let follow = runtime.state().population.follow_npc(NpcId(50), SimInstant::from_ticks(3), 20).unwrap();
         assert_eq!(follow.latest_activity.unwrap().status, sre_population::ActivityStatus::Completed);
+    }
+
+
+    #[test]
+    fn population_decision_lod_selects_and_reserves_goal_object_for_following() {
+        let mut state = funded_state();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(80), owner: NpcId(80), category: "rest".into(), priority_milli: 800,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        state.population.npcs.insert(NpcId(80), NpcRecord {
+            id: NpcId(80), household: HouseholdId(80), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(80), status: PresenceStatus::AtLocation, location: LocationId(80),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(800), kind: WorldObjectKind::Chair, name: "park bench".into(),
+            location: LocationId(80), position: WorldPosition { x_mm: 2_000, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_goal_object_target("rest", InteractionCapability::Sit).unwrap();
+        let positions = BTreeMap::from([(NpcId(80), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
+        let options = PopulationTickOptions {
+            action_catalog: Some(&catalog), object_positions: Some(&positions),
+            ..PopulationTickOptions::empty()
+        };
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (_, tick_event) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert!(tick_event.object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Approaching));
+        let follow = runtime.state().population.follow_npc(NpcId(80), SimInstant::from_ticks(1), 10).unwrap();
+        assert_eq!(follow.active_activity.unwrap().status, sre_population::ActivityStatus::Approaching);
+        assert_eq!(follow.recent_object_events.last().unwrap().object, WorldObjectId(800));
     }
 
 }
