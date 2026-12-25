@@ -189,11 +189,13 @@ impl SimulationRuntime {
             )?;
             let mut goal_choices = Vec::new();
             for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
-                let choice_and_category = state.population.npcs.get(owner).and_then(|npc| {
-                    npc.goals.choose(*owner, target_tick).ok().flatten().and_then(|choice| {
-                        npc.goals.get(choice.goal_id).map(|goal| (choice, goal.category.clone()))
-                    })
-                });
+                let choice_and_category = if let Some(npc) = state.population.npcs.get(owner) {
+                    if let Some(choice) = npc.goals.choose(*owner, target_tick)? {
+                        let category = npc.goals.get(choice.goal_id)
+                            .ok_or(PopulationError::UnknownGoal(choice.goal_id))?.category.clone();
+                        Some((choice, category))
+                    } else { None }
+                } else { None };
                 if let Some((choice, category)) = choice_and_category {
                     if let Some(catalog) = options.action_catalog {
                         let can_plan = state.population.actions.state(*owner)
@@ -630,9 +632,9 @@ mod tests {
             add_effects: BTreeSet::from(["meal_ready".to_string()]), remove_effects: BTreeSet::new(),
             resource_costs: BTreeMap::from([(ResourceId(1), 1)]), goal_progress_milli: 1_000,
         }).unwrap();
-        state.population.plan_npc_actions(
-            NpcId(50), GoalId(50), &BTreeSet::from(["meal_ready".to_string()]),
-            SimInstant::ZERO, &catalog, 32,
+        catalog.bind_goal_target(
+            "prepare food",
+            BTreeSet::from(["meal_ready".to_string()]),
         ).unwrap();
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
         let options = PopulationTickOptions { action_catalog: Some(&catalog), ..PopulationTickOptions::empty() };
