@@ -837,8 +837,17 @@ impl PopulationState {
         let event = staged_objects.complete_interaction(owner, tick)?;
         let mut staged_activities = self.activities.clone();
         staged_activities.set_status(owner, tick, ActivityStatus::Completed, event.description.clone())?;
+        let goal_id = self.activities.active(owner).and_then(|activity| match activity.purpose {
+            ActivityPurpose::Goal(goal) => Some(goal),
+            _ => None,
+        });
+        let mut staged_goals = self.npcs.get(&owner).ok_or(PopulationError::RosterMismatch)?.goals.clone();
+        if let Some(goal) = goal_id {
+            staged_goals.update_progress(goal, 1_000, None)?;
+        }
         self.objects = staged_objects;
         self.activities = staged_activities;
+        self.npcs.get_mut(&owner).ok_or(PopulationError::RosterMismatch)?.goals = staged_goals;
         Ok(event)
     }
 
