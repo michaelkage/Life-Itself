@@ -51,7 +51,10 @@ impl ActionDefinition {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ActionCatalog { definitions: BTreeMap<ActionId, ActionDefinition> }
+pub struct ActionCatalog {
+    definitions: BTreeMap<ActionId, ActionDefinition>,
+    goal_targets: BTreeMap<String, BTreeSet<String>>,
+}
 
 impl ActionCatalog {
     pub fn register(&mut self, definition: ActionDefinition) -> Result<(), ActionError> {
@@ -59,6 +62,24 @@ impl ActionCatalog {
         if self.definitions.contains_key(&definition.id) { return Err(ActionError::DuplicateDefinition(definition.id)); }
         self.definitions.insert(definition.id, definition);
         Ok(())
+    }
+    /// Binds a semantic goal category to the world-state facts that satisfy it.
+    /// This is declarative domain knowledge, not a clock-triggered job.
+    pub fn bind_goal_target(
+        &mut self, category: impl Into<String>, target_facts: BTreeSet<String>,
+    ) -> Result<(), ActionError> {
+        let category = category.into();
+        if category.trim().is_empty() || target_facts.is_empty()
+            || target_facts.iter().any(|fact| fact.trim().is_empty()) {
+            return Err(ActionError::InvalidGoalBinding);
+        }
+        if self.goal_targets.insert(category.clone(), target_facts).is_some() {
+            return Err(ActionError::DuplicateGoalBinding(category));
+        }
+        Ok(())
+    }
+    pub fn target_for_goal(&self, category: &str) -> Option<&BTreeSet<String>> {
+        self.goal_targets.get(category)
     }
     pub fn get(&self, id: ActionId) -> Option<&ActionDefinition> { self.definitions.get(&id) }
     pub fn iter(&self) -> impl Iterator<Item = &ActionDefinition> { self.definitions.values() }
@@ -305,6 +326,8 @@ impl ActionRuntime {
 pub enum ActionError {
     #[error("action definition {0:?} is invalid")] InvalidDefinition(ActionId),
     #[error("action definition {0:?} already exists")] DuplicateDefinition(ActionId),
+    #[error("goal-to-action target binding is invalid")] InvalidGoalBinding,
+    #[error("goal category {0} already has an action target binding")] DuplicateGoalBinding(String),
     #[error("NPC {0:?} action state is in use")] StateInUse(NpcId),
     #[error("NPC {0:?} has no action state")] UnknownNpc(NpcId),
     #[error("NPC {0:?} already has an active action")] AlreadyActive(NpcId),
