@@ -231,8 +231,12 @@ impl SimulationRuntime {
                         }
                         remaining
                     }
-                    HostNavigationState::Blocked | HostNavigationState::Cancelled => 0,
-                    HostNavigationState::Idle => 0,
+                    HostNavigationState::Blocked | HostNavigationState::Cancelled | HostNavigationState::Idle => {
+                        if feedback.edge_progress_units != current_progress {
+                            return Err(PopulationError::InvalidHostTravelFeedback(feedback.owner));
+                        }
+                        0
+                    },
                 };
                 effective_travel_budgets.insert(feedback.owner, budget);
             }
