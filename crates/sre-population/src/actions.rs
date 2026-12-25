@@ -57,6 +57,8 @@ pub struct ActionCatalog {
     goal_targets: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     inventory_effects: BTreeMap<ActionId, Vec<InventoryEffect>>,
+    #[serde(default)]
+    object_goal_targets: BTreeMap<String, crate::InteractionCapability>,
 }
 
 
@@ -115,6 +117,23 @@ impl ActionCatalog {
     }
     pub fn target_for_goal(&self, category: &str) -> Option<&BTreeSet<String>> {
         self.goal_targets.get(category)
+    }
+    /// Declares which physical object capability can satisfy a semantic goal.
+    /// The host supplies the NPC's live transform; object choice remains
+    /// deterministic and availability/ownership are revalidated at reservation.
+    pub fn bind_goal_object_target(
+        &mut self, category: impl Into<String>, capability: crate::InteractionCapability,
+    ) -> Result<(), ActionError> {
+        let category = category.into();
+        if category.trim().is_empty() { return Err(ActionError::InvalidObjectGoalBinding); }
+        if self.object_goal_targets.contains_key(&category) {
+            return Err(ActionError::DuplicateObjectGoalBinding(category));
+        }
+        self.object_goal_targets.insert(category, capability);
+        Ok(())
+    }
+    pub fn object_target_for_goal(&self, category: &str) -> Option<crate::InteractionCapability> {
+        self.object_goal_targets.get(category).copied()
     }
     pub fn get(&self, id: ActionId) -> Option<&ActionDefinition> { self.definitions.get(&id) }
     pub fn iter(&self) -> impl Iterator<Item = &ActionDefinition> { self.definitions.values() }
@@ -396,6 +415,8 @@ pub enum ActionError {
     #[error("action definition {0:?} is invalid")] InvalidDefinition(ActionId),
     #[error("action definition {0:?} already exists")] DuplicateDefinition(ActionId),
     #[error("goal-to-action target binding is invalid")] InvalidGoalBinding,
+    #[error("goal-to-object capability binding is invalid")] InvalidObjectGoalBinding,
+    #[error("goal category {0} already has an object capability binding")] DuplicateObjectGoalBinding(String),
     #[error("inventory effect is invalid")] InvalidInventoryEffect,
     #[error("action {0:?} already has inventory effects bound")] DuplicateInventoryBinding(ActionId),
     #[error("inventory item {0} quantity would become negative")] InventoryUnderflow(u64),
