@@ -187,3 +187,12 @@ reason to drive.
 No routine-window scheduler or wall-clock callback is introduced. Decisions
 remain goal-driven, interactions require explicit reservations and arrival,
 and movement is driven only by committed object approach or purposeful travel.
+
+
+## Terminal object evidence preserves reservation semantics
+
+Object lifecycle evidence is bound to the exact reservation that caused it. Completion, interruption, explicit release, and availability changes carry the reservation ID used by the host navigation command. A delayed terminal event therefore cannot be interpreted as a command to stop a later approach to the same object.
+
+Terminal evidence also preserves the capability that was actually reserved. For example, a workstation becoming unavailable while reserved for `Work` is recorded as a `Work` interruption, not as a generic inspection. Consumers can use the event's capability and reservation identity without reconstructing intent from the object's current state (which may already have been reset).
+
+Regression coverage exercises completion, interruption, and availability-loss evidence, including exact reservation identity and the reserved capability. These events remain part of the same staged object-ledger mutation: if evidence cannot be emitted, the availability transition is rolled back.
