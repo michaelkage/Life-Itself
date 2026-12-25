@@ -189,24 +189,26 @@ impl SimulationRuntime {
             )?;
             let mut goal_choices = Vec::new();
             for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
-                if let Some(npc) = state.population.npcs.get(owner) {
-                    if let Some(choice) = npc.goals.choose(*owner, target_tick)? {
-                        if let Some(catalog) = options.action_catalog {
-                            let action_state = state.population.actions.state(*owner);
-                            let can_plan = action_state.is_some_and(|action| action.active.is_none() && action.plan.is_none());
-                            if can_plan {
-                                let goal = npc.goals.get(choice.goal_id).ok_or(PopulationError::UnknownGoal(choice.goal_id))?;
-                                if let Some(targets) = catalog.target_for_goal(&goal.category) {
-                                    match state.population.plan_npc_actions(*owner, choice.goal_id, targets, target_tick, catalog, 256) {
-                                        Ok(_) => {},
-                                        Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
-                                        Err(error) => return Err(error),
-                                    }
+                let choice_and_category = state.population.npcs.get(owner).and_then(|npc| {
+                    npc.goals.choose(*owner, target_tick).ok().flatten().and_then(|choice| {
+                        npc.goals.get(choice.goal_id).map(|goal| (choice, goal.category.clone()))
+                    })
+                });
+                if let Some((choice, category)) = choice_and_category {
+                    if let Some(catalog) = options.action_catalog {
+                        let can_plan = state.population.actions.state(*owner)
+                            .is_some_and(|action| action.active.is_none() && action.plan.is_none());
+                        if can_plan {
+                            if let Some(targets) = catalog.target_for_goal(&category) {
+                                match state.population.plan_npc_actions(*owner, choice.goal_id, targets, target_tick, catalog, 256) {
+                                    Ok(_) => {},
+                                    Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
+                                    Err(error) => return Err(error),
                                 }
                             }
                         }
-                        goal_choices.push((*owner, choice));
                     }
+                    goal_choices.push((*owner, choice));
                 }
             }
             let action_events = if let Some(catalog) = options.action_catalog {
