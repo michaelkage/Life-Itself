@@ -150,7 +150,7 @@ mod tests {
     use crate::{
         ActivityPurpose, GoalBook, HouseholdId, InteractionCapability, LifeStage,
         NpcRecord, ObjectAvailability, ObjectInteractionState, ObjectOwnership,
-        PopulationTier, WorldObject, WorldObjectKind, LocationId,
+        PopulationTier, WorldObject, WorldObjectKind, LocationId, TravelJourney, RouteEdge, RouteEdgeId, JourneyStatus,
     };
     use std::collections::BTreeSet;
 
@@ -252,6 +252,38 @@ mod tests {
         assert!(observer.frames[0].snapshot.recent_object_events.iter()
             .any(|event| event.kind == crate::ObjectEventKind::Approaching));
         assert_eq!(movement.presented, 1);
+    }
+
+    #[test]
+    fn vehicle_navigation_requires_and_carries_a_persisted_purposeful_journey() {
+        let mut population = PopulationState::default();
+        population.npcs.insert(NpcId(4), NpcRecord {
+            id: NpcId(4), household: HouseholdId(4), life_stage: LifeStage::Adult,
+            birth_tick: sre_core::SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        let journey = TravelJourney {
+            id: 77, owner: NpcId(4), origin: LocationId(4), destination: LocationId(6),
+            path: vec![LocationId(4), LocationId(5), LocationId(6)],
+            edges: vec![
+                RouteEdge { id: RouteEdgeId(1), from: LocationId(4), to: LocationId(5), cost_units: 10 },
+                RouteEdge { id: RouteEdgeId(2), from: LocationId(5), to: LocationId(6), cost_units: 10 },
+            ],
+            edge_index: 0, edge_progress: 0, started_tick: sre_core::SimInstant::ZERO,
+            arrived_tick: None, status: JourneyStatus::Travelling,
+        };
+        population.start_purposeful_travel(
+            journey, TravelPurpose::Need("reach the grocery store".into()), true,
+        ).unwrap();
+        let mut movement = MockMovement::default();
+        assert!(dispatch_purposeful_travel(&population, NpcId(4), &mut movement).unwrap());
+        let request = movement.travel_requests.first().unwrap();
+        assert_eq!(request.command_id, 77);
+        assert_eq!(request.leg_index, 0);
+        assert_eq!(request.destination, LocationId(6));
+        assert_eq!(request.next_location, LocationId(5));
+        assert_eq!(request.purpose, TravelPurpose::Need("reach the grocery store".into()));
+        assert!(request.vehicle);
     }
 
     #[test]
