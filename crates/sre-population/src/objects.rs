@@ -451,3 +451,46 @@ mod tests {
         assert_eq!(ledger.reserve_nearest(NpcId(2), origin, InteractionCapability::Sit, SimInstant::from_ticks(2)).unwrap().object, WorldObjectId(1));
     }
 }
+    #[test]
+    fn reservation_event_exhaustion_rolls_back_object_and_reservation_mutations() {
+        let mut ledger = WorldObjectLedger::default();
+        ledger.register(object(1, 0, None)).unwrap();
+        ledger.next_event_id.insert(NpcId(1), u64::MAX - 1);
+        let before = ledger.clone();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        assert!(matches!(
+            ledger.reserve_nearest(NpcId(1), origin, InteractionCapability::Sit, SimInstant::ZERO),
+            Err(ObjectError::EventIdExhausted(NpcId(1)))
+        ));
+        assert_eq!(ledger, before);
+        assert!(ledger.reservation_for(NpcId(1)).is_none());
+        assert!(matches!(
+            ledger.get(WorldObjectId(1)).unwrap().interaction,
+            ObjectInteractionState::Available
+        ));
+    }
+
+    #[test]
+    fn completion_event_exhaustion_does_not_consume_stock_or_release_reservation() {
+        let mut ledger = WorldObjectLedger::default();
+        let mut item = object(2, 0, None);
+        item.kind = WorldObjectKind::Item;
+        item.capabilities = BTreeSet::from([InteractionCapability::Take]);
+        item.quantity = Some(1);
+        ledger.register(item).unwrap();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        ledger.reserve_nearest(NpcId(1), origin, InteractionCapability::Take, SimInstant::ZERO).unwrap();
+        ledger.begin_approach(NpcId(1), SimInstant::ZERO).unwrap();
+        ledger.arrive_and_start(NpcId(1), origin, 100, SimInstant::from_ticks(1)).unwrap();
+        ledger.advance_interaction(NpcId(1), SimInstant::from_ticks(2), 1_000).unwrap();
+        ledger.next_event_id.insert(NpcId(1), u64::MAX);
+        let before = ledger.clone();
+        assert!(matches!(
+            ledger.complete_interaction(NpcId(1), SimInstant::from_ticks(3)),
+            Err(ObjectError::EventIdExhausted(NpcId(1)))
+        ));
+        assert_eq!(ledger, before);
+        assert_eq!(ledger.get(WorldObjectId(2)).unwrap().quantity, Some(1));
+        assert!(ledger.reservation_for(NpcId(1)).is_some());
+    }
+
