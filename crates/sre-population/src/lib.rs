@@ -498,6 +498,12 @@ impl TravelLedger {
             let Some(mut budget) = budgets.get(&journey.owner).copied() else { continue; };
             let initial = journey.path[journey.edge_index];
             let original_budget = budget;
+            if journey.status == JourneyStatus::Blocked
+                && journey.edge_index < journey.edges.len()
+                && !closed_edges.contains(&journey.edges[journey.edge_index].id)
+            {
+                journey.status = JourneyStatus::Travelling;
+            }
             while budget > 0 && journey.edge_index < journey.edges.len() {
                 let edge = &journey.edges[journey.edge_index];
                 if closed_edges.contains(&edge.id) { journey.status = JourneyStatus::Blocked; break; }
