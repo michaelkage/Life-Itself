@@ -125,3 +125,51 @@ The object ledger ranks usable objects by Euclidean distance; it does not perfor
 Vehicle movement remains separate from merely entering or inspecting a vehicle. A vehicle journey must use `start_purposeful_travel` with a concrete goal, employment, need, social, emergency, or player-command purpose, a destination and a validated route. The object interaction capability `EnterVehicle` does not create a journey or start a drive. No timer or routine window dispatches vehicle use.
 
 The remaining engine integration is physical actor movement, collision-aware pathfinding, hand/prop animation, vehicle access and physics, and rendering the follow camera. The deterministic action planner, object target selection, reservation lifecycle, and observer evidence are simulation-side systems; the host still supplies real transforms and performs movement/animation.
+
+
+## Concrete object consequences and host movement/observation ports
+
+Completed object interactions now update the NPC's authoritative action state in
+the same staged population mutation as world stock, activity completion, and
+goal progress. A successful Take transfers one unit into inventory under the
+stable world-object ID and records a canonical fact of the form
+`object/{object_id}/interaction/take`. Other completed capabilities record
+their corresponding interaction fact. Per-NPC object event identity makes
+consequence delivery idempotent. Inventory overflow or any later validation
+failure leaves the world stock, reservation, activity, goal, and NPC inventory
+unchanged.
+
+The follow snapshot now includes bounded recent object and action evidence,
+authoritative inventory, and action facts. An observer can therefore inspect
+not just that an NPC performed an activity, but which object they used, what
+happened, and the resulting owned items/state.
+
+The population crate exposes post-commit engine ports in `adapters.rs`:
+
+- `NpcMovementAdapter` receives idempotent object-approach commands keyed by
+  reservation ID. It performs collision-aware pathfinding and never teleports.
+- Purposeful travel commands carry the persisted journey ID, route-leg index,
+  next location, final destination, explicit `TravelPurpose`, and vehicle
+  intent. Adapters deduplicate by (journey ID, route-leg index). No journey or
+  purpose means no movement command; entering a vehicle object alone cannot
+  dispatch driving.
+- The host reports actual actor transforms and navigation feedback. That
+  sampled position is supplied to a later simulation tick, where interaction
+  range is revalidated before the object lifecycle advances.
+- Activity presentation receives the authoritative active activity (or None
+  to clear stale animation).
+- `NpcFollowObserver` receives a frame containing the real actor ID/transform,
+  host navigation state, and the exact simulation follow snapshot. Camera
+  selection and rendering remain presentation-only; the observer cannot
+  create activity, move the actor, or fabricate object outcomes.
+
+All host commands are dispatched after the whole simulation tick commits.
+They must be idempotent because a host may retry delivery after a crash. Host
+movement feedback is input to a later tick, never a mutation of committed
+simulation state. The same contract applies to vehicle navigation: the host
+may solve the physical route, but it cannot invent a destination, journey, or
+reason to drive.
+
+No routine-window scheduler or wall-clock callback is introduced. Decisions
+remain goal-driven, interactions require explicit reservations and arrival,
+and movement is driven only by committed object approach or purposeful travel.
