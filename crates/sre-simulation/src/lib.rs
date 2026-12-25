@@ -187,18 +187,32 @@ impl SimulationRuntime {
             let (travel, presence) = state.population.advance_travel_and_presence(
                 target_tick, travel_budgets, closed_edges,
             )?;
-            let action_events = if let Some(catalog) = options.action_catalog {
-                let action_owners = schedule.owners_due(PopulationSubsystem::Actions).iter().copied().collect();
-                state.population.advance_npc_actions(target_tick, &action_owners, catalog)?
-            } else { Vec::new() };
             let mut goal_choices = Vec::new();
             for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
                 if let Some(npc) = state.population.npcs.get(owner) {
                     if let Some(choice) = npc.goals.choose(*owner, target_tick)? {
+                        if let Some(catalog) = options.action_catalog {
+                            let action_state = state.population.actions.state(*owner);
+                            let can_plan = action_state.is_some_and(|action| action.active.is_none() && action.plan.is_none());
+                            if can_plan {
+                                let goal = npc.goals.get(choice.goal_id).ok_or(PopulationError::UnknownGoal(choice.goal_id))?;
+                                if let Some(targets) = catalog.target_for_goal(&goal.category) {
+                                    match state.population.plan_npc_actions(*owner, choice.goal_id, targets, target_tick, catalog, 256) {
+                                        Ok(_) => {},
+                                        Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                            }
+                        }
                         goal_choices.push((*owner, choice));
                     }
                 }
             }
+            let action_events = if let Some(catalog) = options.action_catalog {
+                let action_owners = schedule.owners_due(PopulationSubsystem::Actions).iter().copied().collect();
+                state.population.advance_npc_actions(target_tick, &action_owners, catalog)?
+            } else { Vec::new() };
             let social_owners = schedule.owners_due(PopulationSubsystem::Social).iter().copied().collect();
             let social_trust_updates = state.population.apply_social_interactions(target_tick, &social_owners, options.social_interactions)?;
             // Routine definitions are intent/preferences only. They never
