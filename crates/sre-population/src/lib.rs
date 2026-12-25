@@ -1342,6 +1342,10 @@ mod tests {
         ).unwrap();
         assert_eq!(reservation.object, WorldObjectId(70));
         assert_eq!(state.activities.active(NpcId(1)).unwrap().purpose, ActivityPurpose::Goal(GoalId(7)));
+        state.start_reserved_object_interaction(NpcId(1), WorldPosition { x_mm: 500, y_mm: 0, z_mm: 0 }, 100, SimInstant::from_ticks(1)).unwrap();
+        state.advance_object_interaction(NpcId(1), SimInstant::from_ticks(2), 1_000).unwrap();
+        state.complete_object_interaction(NpcId(1), SimInstant::from_ticks(2)).unwrap();
+        assert_eq!(state.npcs[&NpcId(1)].goals.get(GoalId(7)).unwrap().status, GoalStatus::Completed);
     }
 
 }
