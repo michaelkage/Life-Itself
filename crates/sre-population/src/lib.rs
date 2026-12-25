@@ -748,6 +748,93 @@ impl PopulationState {
         Ok(output)
     }
 
+    /// Finds the nearest usable object, reserves it exclusively, and records
+    /// an observable approach activity. The host navigation adapter performs
+    /// movement; this method never teleports the NPC.
+    pub fn identify_and_approach_object(
+        &mut self, owner: NpcId, position: WorldPosition,
+        capability: InteractionCapability, purpose: ActivityPurpose, tick: SimInstant,
+    ) -> Result<ObjectReservation, PopulationError> {
+        if !self.roster().contains(&owner) { return Err(PopulationError::RosterMismatch); }
+        if self.activities.active(owner).is_some() { return Err(PopulationError::NpcAlreadyOccupied(owner)); }
+        let mut staged_objects = self.objects.clone();
+        let reservation = staged_objects.reserve_nearest(owner, position, capability, tick)?;
+        let object = staged_objects.get(reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+        let location = object.location;
+        let activity_kind = match capability {
+            InteractionCapability::Sit => ActivityKind::Resting,
+            InteractionCapability::Work => ActivityKind::Working,
+            InteractionCapability::Take => ActivityKind::Shopping,
+            InteractionCapability::EnterVehicle => ActivityKind::VehicleTravel,
+            _ => ActivityKind::Custom,
+        };
+        staged_objects.begin_approach(owner, tick)?;
+        let mut staged_activities = self.activities.clone();
+        staged_activities.begin(NpcActivity {
+            id: reservation.id, owner, kind: activity_kind, status: ActivityStatus::Approaching,
+            purpose, started_tick: tick, last_progress_tick: tick,
+            location: Some(location), destination: None, progress_milli: 0,
+            participants: BTreeSet::new(),
+        })?;
+        self.objects = staged_objects;
+        self.activities = staged_activities;
+        Ok(reservation)
+    }
+
+    /// Starts the reserved interaction only after the host reports the NPC
+    /// physically arrived inside the object's interaction radius.
+    pub fn start_reserved_object_interaction(
+        &mut self, owner: NpcId, position: WorldPosition, radius_mm: u64, tick: SimInstant,
+    ) -> Result<WorldObjectId, PopulationError> {
+        let mut staged_objects = self.objects.clone();
+        let object_id = staged_objects.arrive_and_start(owner, position, radius_mm, tick)?;
+        let mut staged_activities = self.activities.clone();
+        staged_activities.set_status(owner, tick, ActivityStatus::Performing, "arrived at object; interaction started")?;
+        self.objects = staged_objects;
+        self.activities = staged_activities;
+        Ok(object_id)
+    }
+
+    /// Advances the same interaction state exposed to the follow observer.
+    pub fn advance_object_interaction(
+        &mut self, owner: NpcId, tick: SimInstant, progress_milli: u16,
+    ) -> Result<WorldObjectEvent, PopulationError> {
+        let mut staged_objects = self.objects.clone();
+        let event = staged_objects.advance_interaction(owner, tick, progress_milli)?;
+        let location = staged_objects.get(event.object).ok_or(ObjectError::UnknownObject(event.object))?.location;
+        let mut staged_activities = self.activities.clone();
+        staged_activities.advance(owner, tick, progress_milli, Some(location), event.description.clone())?;
+        self.objects = staged_objects;
+        self.activities = staged_activities;
+        Ok(event)
+    }
+
+    /// Commits object-side consequences (including stock reduction for Take)
+    /// and closes the follow activity as one staged population mutation.
+    pub fn complete_object_interaction(
+        &mut self, owner: NpcId, tick: SimInstant,
+    ) -> Result<WorldObjectEvent, PopulationError> {
+        let mut staged_objects = self.objects.clone();
+        let event = staged_objects.complete_interaction(owner, tick)?;
+        let mut staged_activities = self.activities.clone();
+        staged_activities.set_status(owner, tick, ActivityStatus::Completed, event.description.clone())?;
+        self.objects = staged_objects;
+        self.activities = staged_activities;
+        Ok(event)
+    }
+
+    pub fn interrupt_object_interaction(
+        &mut self, owner: NpcId, tick: SimInstant, reason: &str,
+    ) -> Result<WorldObjectEvent, PopulationError> {
+        let mut staged_objects = self.objects.clone();
+        let event = staged_objects.interrupt_interaction(owner, tick, reason)?;
+        let mut staged_activities = self.activities.clone();
+        staged_activities.set_status(owner, tick, ActivityStatus::Interrupted, reason.to_owned())?;
+        self.objects = staged_objects;
+        self.activities = staged_activities;
+        Ok(event)
+    }
+
     /// Starts travel only when an explicit life goal, need, relationship,
     /// employment, emergency, or player command explains the destination.
     /// Both ledgers are staged before either is published.
