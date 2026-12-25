@@ -1,0 +1,323 @@
+//! Deterministic spatial world-object discovery, reservation and interaction.
+//!
+//! Objects are authoritative domain entities. NPCs may only interact with an
+//! object after selecting a reachable candidate, reserving it, and arriving
+//! within the configured interaction radius. This module has no timers,
+//! autonomous jobs, rendering, or implicit vehicle dispatch.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use thiserror::Error;
+use sre_core::SimInstant;
+use crate::{NpcId, LocationId};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WorldObjectId(pub u64);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorldPosition { pub x_mm: i64, pub y_mm: i64, pub z_mm: i64 }
+
+impl WorldPosition {
+    pub fn distance_squared_mm(self, other: Self) -> u128 {
+        let dx = i128::from(self.x_mm) - i128::from(other.x_mm);
+        let dy = i128::from(self.y_mm) - i128::from(other.y_mm);
+        let dz = i128::from(self.z_mm) - i128::from(other.z_mm);
+        (dx * dx + dy * dy + dz * dz) as u128
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum WorldObjectKind { Chair, Workstation, Item, Container, Door, ServicePoint, Vehicle, Other }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum InteractionCapability { Sit, Work, Take, Use, Open, Inspect, EnterVehicle, Refuel, Repair }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ObjectAvailability { Available, Unavailable, Closed }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ObjectOwnership {
+    pub owner: Option<NpcId>,
+    /// Explicitly granted access. The owner always has access.
+    pub permitted_npcs: BTreeSet<NpcId>,
+    pub public: bool,
+}
+impl Default for ObjectOwnership {
+    fn default() -> Self { Self { owner: None, permitted_npcs: BTreeSet::new(), public: true } }
+}
+impl ObjectOwnership {
+    fn allows(&self, npc: NpcId) -> bool {
+        self.public || self.owner == Some(npc) || self.permitted_npcs.contains(&npc)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ObjectInteractionState {
+    Available,
+    Reserved { npc: NpcId, reservation_id: u64, since: SimInstant },
+    Approaching { npc: NpcId, reservation_id: u64, since: SimInstant },
+    InProgress { npc: NpcId, reservation_id: u64, started: SimInstant, progress_milli: u16 },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorldObject {
+    pub id: WorldObjectId,
+    pub kind: WorldObjectKind,
+    pub name: String,
+    pub location: LocationId,
+    pub position: WorldPosition,
+    pub ownership: ObjectOwnership,
+    pub availability: ObjectAvailability,
+    pub capabilities: BTreeSet<InteractionCapability>,
+    pub interaction: ObjectInteractionState,
+    /// Current stock/uses for consumable or takeable objects. Zero means empty.
+    pub quantity: Option<u32>,
+}
+
+impl WorldObject {
+    pub fn validate(&self) -> Result<(), ObjectError> {
+        if self.id.0 == 0 || self.name.trim().is_empty() || self.capabilities.is_empty()
+            || matches!(self.interaction, ObjectInteractionState::InProgress { progress_milli, .. } if progress_milli > 1_000)
+        { return Err(ObjectError::InvalidObject(self.id)); }
+        if self.quantity == Some(0) && self.capabilities.contains(&InteractionCapability::Take) {
+            return Err(ObjectError::InvalidObject(self.id));
+        }
+        Ok(())
+    }
+    fn usable_by(&self, npc: NpcId, capability: InteractionCapability) -> bool {
+        self.availability == ObjectAvailability::Available
+            && self.ownership.allows(npc)
+            && self.capabilities.contains(&capability)
+            && matches!(self.interaction, ObjectInteractionState::Available)
+            && self.quantity != Some(0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ObjectEventKind { Discovered, Reserved, Approaching, Arrived, Started, Progressed, Completed, Interrupted, ReservationReleased, BecameUnavailable }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorldObjectEvent {
+    pub id: u64,
+    pub npc: NpcId,
+    pub object: WorldObjectId,
+    pub tick: SimInstant,
+    pub kind: ObjectEventKind,
+    pub capability: InteractionCapability,
+    pub description: String,
+    pub position: WorldPosition,
+    pub progress_milli: u16,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ObjectReservation {
+    pub id: u64,
+    pub npc: NpcId,
+    pub object: WorldObjectId,
+    pub capability: InteractionCapability,
+    pub reserved_tick: SimInstant,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorldObjectLedger {
+    objects: BTreeMap<WorldObjectId, WorldObject>,
+    reservations: BTreeMap<u64, ObjectReservation>,
+    events: BTreeMap<(NpcId, u64), WorldObjectEvent>,
+    next_reservation_id: u64,
+    next_event_id: BTreeMap<NpcId, u64>,
+}
+
+impl WorldObjectLedger {
+    pub fn register(&mut self, object: WorldObject) -> Result<(), ObjectError> {
+        object.validate()?;
+        if self.objects.contains_key(&object.id) { return Err(ObjectError::DuplicateObject(object.id)); }
+        self.objects.insert(object.id, object);
+        Ok(())
+    }
+    pub fn get(&self, id: WorldObjectId) -> Option<&WorldObject> { self.objects.get(&id) }
+    pub fn iter(&self) -> impl Iterator<Item = &WorldObject> { self.objects.values() }
+    pub fn events(&self, npc: NpcId) -> impl Iterator<Item = &WorldObjectEvent> {
+        self.events.range((npc, 0)..=(npc, u64::MAX)).map(|(_, event)| event)
+    }
+    pub fn reservation_for(&self, npc: NpcId) -> Option<&ObjectReservation> {
+        self.reservations.values().find(|reservation| reservation.npc == npc)
+    }
+
+    /// Chooses the nearest currently usable object. Equal distances resolve by
+    /// stable object ID, never hash-map or insertion order.
+    pub fn nearest_usable(
+        &self, npc: NpcId, position: WorldPosition, capability: InteractionCapability,
+    ) -> Option<&WorldObject> {
+        self.objects.values().filter(|object| object.usable_by(npc, capability))
+            .min_by_key(|object| (position.distance_squared_mm(object.position), object.id))
+    }
+
+    /// Reserves the nearest valid target before an NPC approaches it. A
+    /// reservation is exclusive across all NPCs and interaction types.
+    pub fn reserve_nearest(
+        &mut self, npc: NpcId, position: WorldPosition, capability: InteractionCapability,
+        tick: SimInstant,
+    ) -> Result<ObjectReservation, ObjectError> {
+        if self.reservation_for(npc).is_some() { return Err(ObjectError::NpcAlreadyReserved(npc)); }
+        let object_id = self.nearest_usable(npc, position, capability)
+            .map(|object| object.id).ok_or(ObjectError::NoUsableObject(capability))?;
+        let id = self.next_reservation_id.checked_add(1).ok_or(ObjectError::ReservationIdExhausted)?;
+        let object = self.objects.get_mut(&object_id).expect("selected object exists");
+        object.interaction = ObjectInteractionState::Reserved { npc, reservation_id: id, since: tick };
+        let reservation = ObjectReservation { id, npc, object: object_id, capability, reserved_tick: tick };
+        self.reservations.insert(id, reservation.clone());
+        self.next_reservation_id = id;
+        self.emit(npc, object_id, tick, ObjectEventKind::Discovered, capability, format!("identified usable {} {}", object.name, object.id.0), object.position, 0)?;
+        self.emit(npc, object_id, tick, ObjectEventKind::Reserved, capability, format!("reserved {} exclusively", object.name), object.position, 0)?;
+        Ok(reservation)
+    }
+
+    /// Marks a reserved object as the NPC's approach target. Physical movement
+    /// is driven by the host navigation adapter; this ledger never teleports.
+    pub fn begin_approach(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectId, ObjectError> {
+        let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
+        let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+        match object.interaction {
+            ObjectInteractionState::Reserved { npc: owner, reservation_id, .. } if owner == npc && reservation_id == reservation.id => {},
+            _ => return Err(ObjectError::ReservationLost(reservation.object)),
+        }
+        object.interaction = ObjectInteractionState::Approaching { npc, reservation_id: reservation.id, since: tick };
+        let id = object.id;
+        let name = object.name.clone();
+        let position = object.position;
+        self.emit(npc, id, tick, ObjectEventKind::Approaching, reservation.capability, format!("approaching {name}"), position, 0)?;
+        Ok(id)
+    }
+
+    /// Starts an interaction only after the host reports arrival within the
+    /// interaction radius. Ownership, availability and reservation are
+    /// revalidated at the point of use.
+    pub fn arrive_and_start(
+        &mut self, npc: NpcId, npc_position: WorldPosition, radius_mm: u64, tick: SimInstant,
+    ) -> Result<WorldObjectId, ObjectError> {
+        let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
+        let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+        let in_range = npc_position.distance_squared_mm(object.position) <= u128::from(radius_mm) * u128::from(radius_mm);
+        if !in_range { return Err(ObjectError::NotInRange(reservation.object)); }
+        if object.availability != ObjectAvailability::Available || !object.ownership.allows(npc)
+            || !object.capabilities.contains(&reservation.capability) {
+            return Err(ObjectError::NoLongerUsable(reservation.object));
+        }
+        match object.interaction {
+            ObjectInteractionState::Approaching { npc: owner, reservation_id, .. }
+                if owner == npc && reservation_id == reservation.id => {},
+            _ => return Err(ObjectError::ReservationLost(reservation.object)),
+        }
+        object.interaction = ObjectInteractionState::InProgress { npc, reservation_id: reservation.id, started: tick, progress_milli: 0 };
+        let id = object.id;
+        let name = object.name.clone();
+        let position = object.position;
+        self.emit(npc, id, tick, ObjectEventKind::Arrived, reservation.capability, format!("arrived at {name}"), position, 0)?;
+        self.emit(npc, id, tick, ObjectEventKind::Started, reservation.capability, format!("started {:?} interaction with {name}", reservation.capability), position, 0)?;
+        Ok(id)
+    }
+
+    pub fn advance_interaction(
+        &mut self, npc: NpcId, tick: SimInstant, progress_milli: u16,
+    ) -> Result<WorldObjectEvent, ObjectError> {
+        if progress_milli == 0 || progress_milli > 1_000 { return Err(ObjectError::InvalidProgress); }
+        let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
+        let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+        let (started, previous) = match object.interaction {
+            ObjectInteractionState::InProgress { npc: owner, reservation_id, started, progress_milli }
+                if owner == npc && reservation_id == reservation.id => (started, progress_milli),
+            _ => return Err(ObjectError::InteractionNotActive(npc)),
+        };
+        if tick <= started || progress_milli <= previous { return Err(ObjectError::InvalidProgress); }
+        object.interaction = ObjectInteractionState::InProgress { npc, reservation_id: reservation.id, started, progress_milli };
+        let id = object.id;
+        let capability = reservation.capability;
+        let position = object.position;
+        self.emit(npc, id, tick, ObjectEventKind::Progressed, capability, format!("{:?} interaction at {}% complete", capability, progress_milli / 10), position, progress_milli)
+    }
+
+    /// Completes the interaction exactly once and releases the exclusive
+    /// reservation. Taking an item decrements its world stock atomically.
+    pub fn complete_interaction(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
+        let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
+        let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+        match object.interaction {
+            ObjectInteractionState::InProgress { npc: owner, reservation_id, progress_milli: 1_000, .. }
+                if owner == npc && reservation_id == reservation.id => {},
+            _ => return Err(ObjectError::InteractionNotComplete(npc)),
+        }
+        if reservation.capability == InteractionCapability::Take {
+            if let Some(quantity) = object.quantity.as_mut() {
+                *quantity = quantity.checked_sub(1).ok_or(ObjectError::ObjectOutOfStock(object.id))?;
+                if *quantity == 0 { object.availability = ObjectAvailability::Unavailable; }
+            }
+        }
+        object.interaction = ObjectInteractionState::Available;
+        let id = object.id;
+        let name = object.name.clone();
+        let position = object.position;
+        self.reservations.remove(&reservation.id);
+        self.emit(npc, id, tick, ObjectEventKind::Completed, reservation.capability, format!("completed {:?} interaction with {name}", reservation.capability), position, 1_000)
+    }
+
+    pub fn interrupt_interaction(&mut self, npc: NpcId, tick: SimInstant, reason: &str) -> Result<WorldObjectEvent, ObjectError> {
+        if reason.trim().is_empty() { return Err(ObjectError::EmptyDescription); }
+        let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
+        let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+        object.interaction = ObjectInteractionState::Available;
+        let position = object.position;
+        self.reservations.remove(&reservation.id);
+        self.emit(npc, reservation.object, tick, ObjectEventKind::Interrupted, reservation.capability, reason.to_owned(), position, 0)
+    }
+
+    pub fn set_availability(&mut self, id: WorldObjectId, availability: ObjectAvailability, tick: SimInstant) -> Result<(), ObjectError> {
+        let object = self.objects.get_mut(&id).ok_or(ObjectError::UnknownObject(id))?;
+        object.availability = availability;
+        if availability != ObjectAvailability::Available {
+            if let ObjectInteractionState::Reserved { npc, reservation_id, .. }
+                | ObjectInteractionState::Approaching { npc, reservation_id, .. }
+                | ObjectInteractionState::InProgress { npc, reservation_id, .. } = object.interaction {
+                self.reservations.remove(&reservation_id);
+                object.interaction = ObjectInteractionState::Available;
+                let event = self.emit(npc, id, tick, ObjectEventKind::BecameUnavailable, InteractionCapability::Inspect,
+                    format!("{} became unavailable; reservation released", object.name), object.position, 0)?;
+                let _ = event;
+            }
+        }
+        Ok(())
+    }
+
+    fn emit(
+        &mut self, npc: NpcId, object: WorldObjectId, tick: SimInstant, kind: ObjectEventKind,
+        capability: InteractionCapability, description: String, position: WorldPosition, progress_milli: u16,
+    ) -> Result<WorldObjectEvent, ObjectError> {
+        if description.trim().is_empty() { return Err(ObjectError::EmptyDescription); }
+        let next = self.next_event_id.get(&npc).copied().unwrap_or(1);
+        let following = next.checked_add(1).ok_or(ObjectError::EventIdExhausted(npc))?;
+        let event = WorldObjectEvent { id: next, npc, object, tick, kind, capability, description, position, progress_milli };
+        self.events.insert((npc, next), event.clone());
+        self.next_event_id.insert(npc, following);
+        Ok(event)
+    }
+}
+
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum ObjectError {
+    #[error("world object {0:?} is invalid")] InvalidObject(WorldObjectId),
+    #[error("world object {0:?} already exists")] DuplicateObject(WorldObjectId),
+    #[error("world object {0:?} does not exist")] UnknownObject(WorldObjectId),
+    #[error("no usable object supports {0:?}")] NoUsableObject(InteractionCapability),
+    #[error("NPC {0:?} already owns an object reservation")] NpcAlreadyReserved(NpcId),
+    #[error("NPC {0:?} has no object reservation")] NoReservation(NpcId),
+    #[error("reservation for object {0:?} is no longer valid")] ReservationLost(WorldObjectId),
+    #[error("NPC is not within interaction range of object {0:?}")] NotInRange(WorldObjectId),
+    #[error("object {0:?} is no longer usable")] NoLongerUsable(WorldObjectId),
+    #[error("interaction for NPC {0:?} is not active")] InteractionNotActive(NpcId),
+    #[error("interaction for NPC {0:?} has not reached completion")] InteractionNotComplete(NpcId),
+    #[error("interaction progress is invalid or did not advance")] InvalidProgress,
+    #[error("object {0:?} has no remaining stock")] ObjectOutOfStock(WorldObjectId),
+    #[error("object reservation ID space exhausted")] ReservationIdExhausted,
+    #[error("object event ID space exhausted for NPC {0:?}")] EventIdExhausted(NpcId),
+    #[error("event description must not be empty")] EmptyDescription,
+}
