@@ -1329,14 +1329,13 @@ mod tests {
     fn completed_item_interaction_transfers_world_stock_into_npc_inventory() {
         let mut state = PopulationState::default();
         state.npcs.insert(NpcId(91), npc(91, PopulationTier::Full));
-        let mut item = WorldObject {
+        let item = WorldObject {
             id: WorldObjectId(901), kind: WorldObjectKind::Item, name: "apple".into(),
             location: LocationId(9), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
             ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
             capabilities: BTreeSet::from([InteractionCapability::Take]),
             interaction: ObjectInteractionState::Available, quantity: Some(1),
         };
-        item.quantity = Some(1);
         state.objects.register(item).unwrap();
         let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
         state.identify_and_approach_object(
