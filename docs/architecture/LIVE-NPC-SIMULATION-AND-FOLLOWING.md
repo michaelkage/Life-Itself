@@ -153,6 +153,12 @@ The population crate exposes post-commit engine ports in `adapters.rs`:
   intent. Adapters deduplicate by (journey ID, route-leg index). No journey or
   purpose means no movement command; entering a vehicle object alone cannot
   dispatch driving.
+- HostTravelFeedback identifies the exact journey and route edge and reports
+  absolute physical progress plus navigation state. The simulation rejects
+  stale, regressing, out-of-range, or duplicate feedback and uses the reported
+  progress delta instead of a synthetic travel budget for that NPC. Blocked,
+  idle, or cancelled feedback advances no distance; a local obstacle never
+  closes a shared route edge for other NPCs.
 - The host reports actual actor transforms and navigation feedback. That
   sampled position is supplied to a later simulation tick, where interaction
   range is revalidated before the object lifecycle advances. Decisions LOD
