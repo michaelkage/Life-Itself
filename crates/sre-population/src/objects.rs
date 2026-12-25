@@ -144,6 +144,20 @@ impl WorldObjectLedger {
         self.reservations.values().find(|reservation| reservation.npc == npc)
     }
 
+    /// Returns authoritative progress and last-progress tick for the NPC's
+    /// current interaction, if it has physically arrived and started.
+    pub fn interaction_progress(&self, npc: NpcId) -> Option<(u16, SimInstant)> {
+        let reservation = self.reservation_for(npc)?;
+        let object = self.objects.get(&reservation.object)?;
+        match &object.interaction {
+            ObjectInteractionState::InProgress {
+                npc: owner, reservation_id, last_progress_tick, progress_milli, ..
+            } if *owner == npc && *reservation_id == reservation.id =>
+                Some((*progress_milli, *last_progress_tick)),
+            _ => None,
+        }
+    }
+
     /// Chooses the nearest currently usable object. Equal distances resolve by
     /// stable object ID, never hash-map or insertion order.
     pub fn nearest_usable(
