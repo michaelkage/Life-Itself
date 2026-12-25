@@ -900,7 +900,8 @@ impl PopulationState {
     pub fn follow_npc(&self, owner: NpcId, tick: SimInstant, recent_limit: usize) -> Option<NpcFollowSnapshot> {
         if !self.roster().contains(&owner) { return None; }
         let mut snapshot = self.activities.follow(owner, tick, recent_limit);
-        snapshot.presence = self.presence.get(owner).cloned();\n        snapshot.recent_object_events = self.objects.events(owner).filter(|event| event.tick <= tick).cloned().collect();
+        snapshot.presence = self.presence.get(owner).cloned();
+        snapshot.recent_object_events = self.objects.events(owner).filter(|event| event.tick <= tick).cloned().collect();
         snapshot.journey = self.travel.journeys()
             .filter(|journey| journey.owner == owner && journey.started_tick <= tick)
             .max_by_key(|journey| (journey.started_tick, journey.id))
@@ -988,7 +989,8 @@ pub enum PopulationError {
     #[error("household settlement batch must contain unique, non-empty IDs")] InvalidSettlementBatch,
     #[error(transparent)] Economy(#[from] sre_economy::EconomyError),
     #[error(transparent)] Activity(#[from] ActivityError),
-    #[error(transparent)] Action(#[from] ActionError),\n    #[error(transparent)] Object(#[from] ObjectError),
+    #[error(transparent)] Action(#[from] ActionError),
+    #[error(transparent)] Object(#[from] ObjectError),
     #[error("action execution {0} did not produce its start event")] ActionEventMissing(u64),
     #[error("goal category must not be empty")] EmptyGoalCategory,
     #[error("goal progress and confidence must be in [0, 1000]")] InvalidGoalScale,
