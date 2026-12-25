@@ -78,3 +78,16 @@ The population crate now includes an action catalog, bounded deterministic plann
 The planner does not invent facts, locations, routes, or world effects. A host/gameplay layer must provide the NPC's current symbolic facts and available resources, define valid actions, and connect completed symbolic effects to concrete world/economy/inventory adapters. This increment supplies the deterministic planning/execution core, not a complete human-level planner or Unreal animation/physics implementation.
 
 Routine definitions remain intent/preference inputs only. They do not directly start actions. The action catalog and decision layer must translate needs/goals into plans; the Actions LOD batch advances those plans.
+
+
+## Concrete action consequences: inventory
+
+The action catalog can bind a typed inventory consequence to a registered action. A consequence identifies an item ID, quantity, and whether the action consumes or produces that item. These are committed only when the multi-tick action completes:
+
+- Consumption is checked against the NPC's current inventory before the action starts.
+- Production and consumption update the NPC's authoritative inventory in the same population state transaction as action facts, goal progress, activity completion, and action evidence.
+- Quantity underflow/overflow is rejected; an unavailable item causes the stale plan to be discarded instead of allowing a fictional action.
+- Inventory state is serialized with the action runtime and therefore participates in whole-tick rollback and checkpoints.
+- Catalog bindings are declarative action consequences, not scheduled jobs.
+
+This is the first concrete bridge from symbolic action completion to an owned world resource. It does not yet implement spatial object reservation, hand/prop animation, physical collision, or engine actor interaction. Those require world object identities and a host presentation/physics adapter; a symbolic inventory update must not be represented as a rendered pickup animation.
