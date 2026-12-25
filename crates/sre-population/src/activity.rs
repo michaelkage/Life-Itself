@@ -211,6 +211,7 @@ impl NpcActivityLedger {
             history_count: self.history(owner).filter(|activity| activity.last_progress_tick <= tick).count(),
             presence: None,
             journey: None,
+            recent_object_events: Vec::new(),
         }
     }
 }
