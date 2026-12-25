@@ -231,7 +231,7 @@ impl SimulationRuntime {
                         }
                         remaining
                     }
-                    HostNavigationState::Blocked | HostNavigationState::Cancelled => 0
+                    HostNavigationState::Blocked | HostNavigationState::Cancelled => 0,
                     HostNavigationState::Idle => 0,
                 };
                 effective_travel_budgets.insert(feedback.owner, budget);
