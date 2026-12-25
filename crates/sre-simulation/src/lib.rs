@@ -59,7 +59,8 @@ pub struct PopulationTickEvent {
     pub household_transaction: Option<TransactionId>,
     pub routine_executions: Vec<RoutineExecution>,
     pub social_trust_updates: Vec<SocialTrustState>,
-    pub action_events: Vec<ActionEvent>,\n    pub object_events: Vec<WorldObjectEvent>,
+    pub action_events: Vec<ActionEvent>,
+    pub object_events: Vec<WorldObjectEvent>,
 }
 
 pub struct PopulationTickOptions<'a> {
@@ -69,7 +70,9 @@ pub struct PopulationTickOptions<'a> {
     pub social_interactions: &'a [SocialInteraction],
     pub settlement_ids: &'a [u64],
     pub settlement_transaction: Option<TransactionId>,
-    pub action_catalog: Option<&'a ActionCatalog>,\n    /// Live actor positions supplied by the engine adapter for spatial object selection.\n    pub object_positions: Option<&'a BTreeMap<NpcId, WorldPosition>>,
+    pub action_catalog: Option<&'a ActionCatalog>,
+    /// Live actor positions supplied by the engine adapter for spatial object selection.
+    pub object_positions: Option<&'a BTreeMap<NpcId, WorldPosition>>,
 }
 impl<'a> PopulationTickOptions<'a> {
     pub fn empty() -> Self {
