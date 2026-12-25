@@ -59,7 +59,7 @@ The presentation layer may choose camera position, framing, animation, and audio
 
 ## Remaining integration
 
-This Rust increment supplies the activity/evidence ledger, follow snapshot, and purpose-checked travel entry point. It does not yet provide a rendered follow camera, full action planner, vehicle physics/pathfinding adapter, perception/line-of-sight evidence, or a complete action-to-economy/inventory pipeline. Those remain explicit integration work rather than implied functionality.
+This Rust increment supplies the activity/evidence ledger, follow snapshot, deterministic action planner, object discovery/reservation/interaction lifecycle, and purpose-checked travel entry point. It does not yet provide a rendered follow camera, concrete vehicle physics/pathfinding adapter, perception/line-of-sight evidence, or full action-to-economy integration. Those remain explicit integration work rather than implied functionality.
 
 
 ## Deterministic action planning and execution
@@ -114,7 +114,7 @@ The lifecycle is explicit:
 4. Progress advances in simulation ticks and is visible in the activity ledger and follow snapshot.
 5. Completion commits the object consequence and releases the reservation. Taking a finite-stock item decrements world stock; interruption or loss of availability releases the reservation without consuming it.
 
-Object events are stored with the authoritative population state and exposed through `NpcFollowSnapshot.recent_object_events`. The observer can see what the NPC identified, which object was reserved, the approach, interaction progress, completion, and interruption reason. The follow view does not fabricate camera-side activity.
+Object events are stored with the authoritative population state and exposed through `NpcFollowSnapshot.recent_object_events`. The observer can see what the NPC identified, which object was reserved, the approach, interaction progress, completion, and interruption reason. The follow view does not fabricate camera-side activity. The population Decision LOD can resolve an active goal's declared object capability from the action catalog, select and reserve the nearest usable object, and emit the approach evidence in the same population-tick event. The host supplies the current actor positions through the population tick options; without a live position the decision layer does not guess one.
 
 These object operations stage object and activity ledgers together. When invoked inside the simulation's whole-tick transaction, a later stage failure rolls back both. The object ledger is serializable and therefore participates in population snapshots/checkpoints.
 
@@ -124,4 +124,4 @@ The object ledger ranks usable objects by Euclidean distance; it does not perfor
 
 Vehicle movement remains separate from merely entering or inspecting a vehicle. A vehicle journey must use `start_purposeful_travel` with a concrete goal, employment, need, social, emergency, or player-command purpose, a destination and a validated route. The object interaction capability `EnterVehicle` does not create a journey or start a drive. No timer or routine window dispatches vehicle use.
 
-The remaining engine integration is physical actor movement, collision/pathfinding, hand/prop animation, vehicle access and physics, and rendering the follow camera. The simulation now supplies the real object and activity state that those adapters must display; it does not claim those engine-side effects are already rendered.
+The remaining engine integration is physical actor movement, collision-aware pathfinding, hand/prop animation, vehicle access and physics, and rendering the follow camera. The deterministic action planner, object target selection, reservation lifecycle, and observer evidence are simulation-side systems; the host still supplies real transforms and performs movement/animation.
