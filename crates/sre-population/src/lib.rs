@@ -833,6 +833,8 @@ impl PopulationState {
     pub fn complete_object_interaction(
         &mut self, owner: NpcId, tick: SimInstant,
     ) -> Result<WorldObjectEvent, PopulationError> {
+        let reservation = self.objects.reservation_for(owner).cloned()
+            .ok_or(ObjectError::NoReservation(owner))?;
         let mut staged_objects = self.objects.clone();
         let event = staged_objects.complete_interaction(owner, tick)?;
         let mut staged_activities = self.activities.clone();
@@ -845,8 +847,13 @@ impl PopulationState {
         if let Some(goal) = goal_id {
             staged_goals.update_progress(goal, 1_000, None)?;
         }
+        let mut staged_actions = self.actions.clone();
+        staged_actions.apply_object_completion(
+            owner, event.id, reservation.object.0, reservation.capability,
+        )?;
         self.objects = staged_objects;
         self.activities = staged_activities;
+        self.actions = staged_actions;
         self.npcs.get_mut(&owner).ok_or(PopulationError::RosterMismatch)?.goals = staged_goals;
         Ok(event)
     }
