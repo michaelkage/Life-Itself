@@ -369,8 +369,12 @@ impl WorldObjectLedger {
             }
         };
         if let Some((npc, reservation_id, name, position)) = pending {
+            let capability = self.reservations.get(&reservation_id)
+                .filter(|reservation| reservation.npc == npc && reservation.object == id)
+                .map(|reservation| reservation.capability)
+                .ok_or(ObjectError::ReservationLost(id))?;
             let _event = self.emit(
-                npc, id, tick, ObjectEventKind::BecameUnavailable, InteractionCapability::Inspect,
+                npc, id, tick, ObjectEventKind::BecameUnavailable, capability,
                 format!("{name} became unavailable; reservation released"), position, 0,
             )?;
             self.reservations.remove(&reservation_id);
@@ -484,6 +488,51 @@ mod tests {
         ledger.reserve_nearest(NpcId(1), origin, InteractionCapability::Sit, SimInstant::ZERO).unwrap();
         ledger.interrupt_interaction(NpcId(1), SimInstant::from_ticks(1), "higher priority need").unwrap();
         assert_eq!(ledger.reserve_nearest(NpcId(2), origin, InteractionCapability::Sit, SimInstant::from_ticks(2)).unwrap().object, WorldObjectId(1));
+    }
+
+    #[test]
+    fn terminal_events_preserve_the_exact_reservation_identity() {
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+
+        let mut completed = WorldObjectLedger::default();
+        let mut chair = object(11, 0, None);
+        chair.capabilities = BTreeSet::from([InteractionCapability::Sit]);
+        completed.register(chair).unwrap();
+        let reservation = completed.reserve_nearest(
+            NpcId(1), origin, InteractionCapability::Sit, SimInstant::ZERO,
+        ).unwrap();
+        completed.begin_approach(NpcId(1), SimInstant::ZERO).unwrap();
+        completed.arrive_and_start(NpcId(1), origin, 100, SimInstant::from_ticks(1)).unwrap();
+        completed.advance_interaction(NpcId(1), SimInstant::from_ticks(2), 1_000).unwrap();
+        let event = completed.complete_interaction(NpcId(1), SimInstant::from_ticks(3)).unwrap();
+        assert_eq!(event.reservation_id, reservation.id);
+        assert_eq!(event.capability, InteractionCapability::Sit);
+
+        let mut interrupted = WorldObjectLedger::default();
+        interrupted.register(object(12, 0, None)).unwrap();
+        let reservation = interrupted.reserve_nearest(
+            NpcId(2), origin, InteractionCapability::Sit, SimInstant::ZERO,
+        ).unwrap();
+        let event = interrupted.interrupt_interaction(
+            NpcId(2), SimInstant::from_ticks(1), "left interaction area",
+        ).unwrap();
+        assert_eq!(event.reservation_id, reservation.id);
+
+        let mut unavailable = WorldObjectLedger::default();
+        let mut workstation = object(13, 0, None);
+        workstation.kind = WorldObjectKind::Workstation;
+        workstation.capabilities = BTreeSet::from([InteractionCapability::Work]);
+        unavailable.register(workstation).unwrap();
+        let reservation = unavailable.reserve_nearest(
+            NpcId(3), origin, InteractionCapability::Work, SimInstant::ZERO,
+        ).unwrap();
+        unavailable.set_availability(
+            WorldObjectId(13), ObjectAvailability::Closed, SimInstant::from_ticks(1),
+        ).unwrap();
+        let event = unavailable.events(NpcId(3))
+            .find(|event| event.kind == ObjectEventKind::BecameUnavailable).unwrap();
+        assert_eq!(event.reservation_id, reservation.id);
+        assert_eq!(event.capability, InteractionCapability::Work);
     }
 
     #[test]
