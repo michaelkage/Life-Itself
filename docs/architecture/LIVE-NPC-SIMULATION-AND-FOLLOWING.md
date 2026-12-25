@@ -148,6 +148,8 @@ The population crate exposes post-commit engine ports in `adapters.rs`:
 
 - `NpcMovementAdapter` receives idempotent object-approach commands keyed by
   reservation ID. It performs collision-aware pathfinding and never teleports.
+  Terminal object evidence (completion, interruption, release, or unavailability)
+  also dispatches a cancellation so stale host paths do not keep moving an NPC.
 - Purposeful travel commands carry the persisted journey ID, route-leg index,
   next location, final destination, explicit `TravelPurpose`, and vehicle
   intent. Adapters deduplicate by (journey ID, route-leg index). No journey or
