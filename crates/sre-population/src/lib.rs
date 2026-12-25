@@ -1036,6 +1036,7 @@ pub enum PopulationError {
     #[error("goal dependency cycle involving {0:?}")] GoalDependencyCycle(GoalId),
     #[error("goal {0:?} is not mutable in its current state")] GoalNotMutable(GoalId),
     #[error("goal {0:?} has no declared world-object capability")] GoalHasNoObjectTarget(GoalId),
+    #[error("object interaction policy requires a positive radius and progress rate in [1, 1000]")] InvalidObjectInteractionPolicy,
     #[error("social trust prior is invalid")] InvalidSocialTrustPrior,
     #[error("social interaction {0} is invalid")] InvalidSocialInteraction(u64),
     #[error("social interaction {0} conflicts with existing history")] ConflictingSocialInteraction(u64),
