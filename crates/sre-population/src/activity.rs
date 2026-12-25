@@ -212,6 +212,9 @@ impl NpcActivityLedger {
             presence: None,
             journey: None,
             recent_object_events: Vec::new(),
+            inventory: BTreeMap::new(),
+            action_facts: BTreeSet::new(),
+            recent_action_events: Vec::new(),
         }
     }
 }
