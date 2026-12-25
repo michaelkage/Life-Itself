@@ -450,7 +450,7 @@ mod tests {
         ledger.interrupt_interaction(NpcId(1), SimInstant::from_ticks(1), "higher priority need").unwrap();
         assert_eq!(ledger.reserve_nearest(NpcId(2), origin, InteractionCapability::Sit, SimInstant::from_ticks(2)).unwrap().object, WorldObjectId(1));
     }
-}
+
     #[test]
     fn reservation_event_exhaustion_rolls_back_object_and_reservation_mutations() {
         let mut ledger = WorldObjectLedger::default();
@@ -493,4 +493,4 @@ mod tests {
         assert_eq!(ledger.get(WorldObjectId(2)).unwrap().quantity, Some(1));
         assert!(ledger.reservation_for(NpcId(1)).is_some());
     }
-
+}
