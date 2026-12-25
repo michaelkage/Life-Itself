@@ -91,3 +91,37 @@ The action catalog can bind a typed inventory consequence to a registered action
 - Catalog bindings are declarative action consequences, not scheduled jobs.
 
 This is the first concrete bridge from symbolic action completion to an owned world resource. It does not yet implement spatial object reservation, hand/prop animation, physical collision, or engine actor interaction. Those require world object identities and a host presentation/physics adapter; a symbolic inventory update must not be represented as a rendered pickup animation.
+
+
+## Spatial objects, reservations and real interactions
+
+The population domain now includes a serializable `WorldObjectLedger`. Each object has:
+
+- A stable object ID and kind (chair, workstation, item, container, service point, vehicle, or another domain object).
+- A world location and fixed-point millimetre position.
+- Ownership, explicit permitted-NPC access, public/private access, and availability state.
+- Declared interaction capabilities such as sit, work, take, use, open, inspect, enter vehicle, refuel, and repair.
+- A live interaction state: available, reserved, approaching, or in progress.
+- Optional finite stock for takeable items.
+
+NPC object selection is deterministic: only objects matching the requested capability, access policy, availability, stock and unreserved state are candidates. The nearest candidate wins; equal distances use stable object ID ordering. Reservation is exclusive, so a second NPC cannot claim the same chair, workstation or item while the first NPC is approaching or using it.
+
+The lifecycle is explicit:
+
+1. `identify_and_approach_object` reserves the nearest usable target and records discovery, reservation and approach evidence.
+2. The host navigation adapter moves the NPC. The population layer does not teleport or invent movement.
+3. `start_reserved_object_interaction` requires the host-reported NPC position to be within the interaction radius and revalidates access and availability.
+4. Progress advances in simulation ticks and is visible in the activity ledger and follow snapshot.
+5. Completion commits the object consequence and releases the reservation. Taking a finite-stock item decrements world stock; interruption or loss of availability releases the reservation without consuming it.
+
+Object events are stored with the authoritative population state and exposed through `NpcFollowSnapshot.recent_object_events`. The observer can see what the NPC identified, which object was reserved, the approach, interaction progress, completion, and interruption reason. The follow view does not fabricate camera-side activity.
+
+These object operations stage object and activity ledgers together. When invoked inside the simulation's whole-tick transaction, a later stage failure rolls back both. The object ledger is serializable and therefore participates in population snapshots/checkpoints.
+
+### Navigation and vehicle boundary
+
+The object ledger ranks usable objects by Euclidean distance; it does not perform collision-aware pathfinding or prove that a target is reachable. The host navigation adapter must supply actual movement and report the resulting position. An out-of-range NPC cannot begin the interaction.
+
+Vehicle movement remains separate from merely entering or inspecting a vehicle. A vehicle journey must use `start_purposeful_travel` with a concrete goal, employment, need, social, emergency, or player-command purpose, a destination and a validated route. The object interaction capability `EnterVehicle` does not create a journey or start a drive. No timer or routine window dispatches vehicle use.
+
+The remaining engine integration is physical actor movement, collision/pathfinding, hand/prop animation, vehicle access and physics, and rendering the follow camera. The simulation now supplies the real object and activity state that those adapters must display; it does not claim those engine-side effects are already rendered.
