@@ -83,6 +83,8 @@ impl<'a> PopulationTickOptions<'a> {
         Self { routine_minute: None, routine_disruptions: &[], routine_samples: None,
             social_interactions: &[], settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
                 object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
             object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250 }
     }
 }
