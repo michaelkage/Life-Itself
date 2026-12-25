@@ -765,7 +765,7 @@ impl PopulationState {
             InteractionCapability::Sit => ActivityKind::Resting,
             InteractionCapability::Work => ActivityKind::Working,
             InteractionCapability::Take => ActivityKind::Shopping,
-            InteractionCapability::EnterVehicle => ActivityKind::VehicleTravel,
+            InteractionCapability::EnterVehicle => ActivityKind::Custom,
             _ => ActivityKind::Custom,
         };
         staged_objects.begin_approach(owner, tick)?;
