@@ -304,10 +304,11 @@ impl ActionRuntime {
         state.facts.extend(definition.add_effects.iter().cloned());
         state.active = None;
         state.completed_executions.insert(active.execution_id);
-        if let Some(plan) = state.plan.as_mut() {
+        let plan_finished = if let Some(plan) = state.plan.as_mut() {
             if plan.actions.first() == Some(&active.action_id) { plan.actions.remove(0); }
-            if plan.actions.is_empty() { state.plan = None; }
-        }
+            plan.actions.is_empty()
+        } else { false };
+        if plan_finished { state.plan = None; }
         let current_goal_progress = goals.get(active.goal)
             .ok_or_else(|| ActionError::GoalUpdateFailed(format!("goal {:?} disappeared during execution", active.goal)))?
             .progress_milli;
