@@ -46,6 +46,17 @@ pub struct HostMotionSnapshot {
     pub navigation: HostNavigationState,
 }
 
+/// Physical progress on one exact persisted route edge. edge_progress_units
+/// is absolute progress on that edge, not a desired/simulated travel budget.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostTravelFeedback {
+    pub owner: NpcId,
+    pub journey_id: u64,
+    pub edge_index: usize,
+    pub edge_progress_units: u64,
+    pub navigation: HostNavigationState,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NpcFollowFrame {
     pub actor_id: u64,
@@ -67,6 +78,10 @@ pub trait NpcMovementAdapter {
 
     /// Return the actor's actual transform and navigation feedback.
     fn observe_motion(&mut self, owner: NpcId) -> Result<Option<HostMotionSnapshot>, Self::Error>;
+    /// Sample physical progress for the current purposeful route leg.
+    fn observe_travel_feedback(
+        &mut self, owner: NpcId, journey_id: u64, edge_index: usize,
+    ) -> Result<Option<HostTravelFeedback>, Self::Error>;
 
     /// Apply presentation for the authoritative activity. None clears stale
     /// interaction animations when no activity is active.
@@ -174,6 +189,9 @@ mod tests {
         fn observe_motion(&mut self, _owner: NpcId) -> Result<Option<HostMotionSnapshot>, Self::Error> {
             Ok(self.motion)
         }
+        fn observe_travel_feedback(
+            &mut self, _owner: NpcId, _journey_id: u64, _edge_index: usize,
+        ) -> Result<Option<HostTravelFeedback>, Self::Error> { Ok(None) }
         fn present_activity(&mut self, _actor_id: u64, _activity: Option<&NpcActivity>) -> Result<(), Self::Error> {
             self.presented += 1;
             Ok(())
