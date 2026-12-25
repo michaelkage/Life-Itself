@@ -229,9 +229,17 @@ impl ActionRuntime {
         let plan = state.plan.clone().ok_or(ActionError::NoPlanStored(owner))?;
         let Some(action_id) = plan.actions.first().copied() else { return Ok(None); };
         let definition = catalog.get(action_id).ok_or(ActionError::UnknownAction(action_id))?.clone();
-        if !definition.preconditions.is_subset(&state.facts) { return Err(ActionError::PreconditionsChanged(action_id)); }
-        if definition.resource_costs.iter().any(|(resource, cost)| state.resources.get(resource).copied().unwrap_or(0) < *cost) {
-            return Err(ActionError::InsufficientResources(action_id));
+        let preconditions_hold = definition.preconditions.is_subset(&state.facts);
+        let resources_available = definition.resource_costs.iter()
+            .all(|(resource, cost)| state.resources.get(resource).copied().unwrap_or(0) >= *cost);
+        if !preconditions_hold || !resources_available {
+            self.npcs.get_mut(&owner).expect("state exists").plan = None;
+            self.emit(ActionEventDraft {
+                owner, tick, kind: ActionEventKind::Interrupted, execution_id: None,
+                action_id: Some(action_id), progress_ticks: 0, duration_ticks: definition.duration_ticks,
+                description: format!("discarded stale plan for {}", definition.name),
+            })?;
+            return Ok(None);
         }
         let execution_id = self.next_execution_id.checked_add(1).ok_or(ActionError::ExecutionIdExhausted)?;
         let activity = NpcActivity {
@@ -273,7 +281,9 @@ impl ActionRuntime {
                 let current = self.npcs[&owner].resources.get(resource).copied().unwrap_or(0);
                 self.npcs.get_mut(&owner).expect("state exists").resources.insert(*resource, current.saturating_add(*cost));
             }
-            self.npcs.get_mut(&owner).expect("state exists").active = None;
+            let interrupted_state = self.npcs.get_mut(&owner).expect("state exists");
+            interrupted_state.active = None;
+            interrupted_state.plan = None;
             activities.set_status(owner, tick, ActivityStatus::Interrupted, format!("{} interrupted: preconditions no longer hold", definition.name))?;
             let event = self.emit(ActionEventDraft { owner, tick, kind: ActionEventKind::Interrupted, execution_id: Some(active.execution_id), action_id: Some(active.action_id), progress_ticks: active.progress_ticks, duration_ticks: active.duration_ticks, description: "live precondition invalidated the action".into() })?;
             return Ok(Some(event));
@@ -296,6 +306,7 @@ impl ActionRuntime {
         state.completed_executions.insert(active.execution_id);
         if let Some(plan) = state.plan.as_mut() {
             if plan.actions.first() == Some(&active.action_id) { plan.actions.remove(0); }
+            if plan.actions.is_empty() { state.plan = None; }
         }
         let current_goal_progress = goals.get(active.goal)
             .ok_or_else(|| ActionError::GoalUpdateFailed(format!("goal {:?} disappeared during execution", active.goal)))?
