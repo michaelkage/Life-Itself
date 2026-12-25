@@ -244,11 +244,12 @@ impl WorldObjectLedger {
     pub fn complete_interaction(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
         let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
-        match &object.interaction {
-            ObjectInteractionState::InProgress { npc: owner, reservation_id, progress_milli: 1_000, .. }
-                if *owner == npc && *reservation_id == reservation.id => {},
+        let last_progress_tick = match &object.interaction {
+            ObjectInteractionState::InProgress { npc: owner, reservation_id, last_progress_tick, progress_milli: 1_000, .. }
+                if *owner == npc && *reservation_id == reservation.id => *last_progress_tick,
             _ => return Err(ObjectError::InteractionNotComplete(npc)),
-        }
+        };
+        if tick < last_progress_tick { return Err(ObjectError::InvalidProgress); }
         if reservation.capability == InteractionCapability::Take {
             if let Some(quantity) = object.quantity.as_mut() {
                 *quantity = quantity.checked_sub(1).ok_or(ObjectError::ObjectOutOfStock(object.id))?;
@@ -327,4 +328,75 @@ pub enum ObjectError {
     #[error("object reservation ID space exhausted")] ReservationIdExhausted,
     #[error("object event ID space exhausted for NPC {0:?}")] EventIdExhausted(NpcId),
     #[error("event description must not be empty")] EmptyDescription,
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(id: u64, x: i64, owner: Option<NpcId>) -> WorldObject {
+        WorldObject {
+            id: WorldObjectId(id), kind: WorldObjectKind::Chair, name: format!("chair-{id}"),
+            location: LocationId(5), position: WorldPosition { x_mm: x, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership { owner, permitted_npcs: BTreeSet::new(), public: owner.is_none() },
+            availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }
+    }
+
+    #[test]
+    fn nearest_selection_is_deterministic_and_reservation_is_exclusive() {
+        let mut ledger = WorldObjectLedger::default();
+        ledger.register(object(9, 1_000, None)).unwrap();
+        ledger.register(object(3, -1_000, None)).unwrap();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        assert_eq!(ledger.nearest_usable(NpcId(1), origin, InteractionCapability::Sit).unwrap().id, WorldObjectId(3));
+        let reservation = ledger.reserve_nearest(NpcId(1), origin, InteractionCapability::Sit, SimInstant::ZERO).unwrap();
+        assert_eq!(reservation.object, WorldObjectId(3));
+        assert_eq!(ledger.reserve_nearest(NpcId(2), origin, InteractionCapability::Sit, SimInstant::ZERO).unwrap().object, WorldObjectId(9));
+        assert!(matches!(ledger.reserve_nearest(NpcId(1), origin, InteractionCapability::Sit, SimInstant::ZERO), Err(ObjectError::NpcAlreadyReserved(NpcId(1)))));
+    }
+
+    #[test]
+    fn ownership_and_availability_are_checked_before_reservation() {
+        let mut ledger = WorldObjectLedger::default();
+        ledger.register(object(1, 0, Some(NpcId(8)))).unwrap();
+        assert!(matches!(ledger.reserve_nearest(NpcId(7), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 }, InteractionCapability::Sit, SimInstant::ZERO), Err(ObjectError::NoUsableObject(_))));
+        ledger.objects.get_mut(&WorldObjectId(1)).unwrap().ownership.permitted_npcs.insert(NpcId(7));
+        ledger.set_availability(WorldObjectId(1), ObjectAvailability::Closed, SimInstant::from_ticks(1)).unwrap();
+        assert!(matches!(ledger.reserve_nearest(NpcId(7), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 }, InteractionCapability::Sit, SimInstant::from_ticks(1)), Err(ObjectError::NoUsableObject(_))));
+    }
+
+    #[test]
+    fn interaction_requires_arrival_and_completion_consumes_world_stock_once() {
+        let mut ledger = WorldObjectLedger::default();
+        let mut item = object(2, 0, None);
+        item.kind = WorldObjectKind::Item;
+        item.capabilities = BTreeSet::from([InteractionCapability::Take]);
+        item.quantity = Some(1);
+        ledger.register(item).unwrap();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        ledger.reserve_nearest(NpcId(1), origin, InteractionCapability::Take, SimInstant::ZERO).unwrap();
+        ledger.begin_approach(NpcId(1), SimInstant::ZERO).unwrap();
+        assert!(matches!(ledger.arrive_and_start(NpcId(1), WorldPosition { x_mm: 5_000, y_mm: 0, z_mm: 0 }, 100, SimInstant::from_ticks(1)), Err(ObjectError::NotInRange(_))));
+        ledger.arrive_and_start(NpcId(1), origin, 100, SimInstant::from_ticks(1)).unwrap();
+        ledger.advance_interaction(NpcId(1), SimInstant::from_ticks(2), 1_000).unwrap();
+        let completed = ledger.complete_interaction(NpcId(1), SimInstant::from_ticks(2)).unwrap();
+        assert_eq!(completed.kind, ObjectEventKind::Completed);
+        assert_eq!(ledger.get(WorldObjectId(2)).unwrap().quantity, Some(0));
+        assert_eq!(ledger.get(WorldObjectId(2)).unwrap().availability, ObjectAvailability::Unavailable);
+        assert!(ledger.reservation_for(NpcId(1)).is_none());
+    }
+
+    #[test]
+    fn interruption_releases_object_for_another_npc() {
+        let mut ledger = WorldObjectLedger::default();
+        ledger.register(object(1, 0, None)).unwrap();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        ledger.reserve_nearest(NpcId(1), origin, InteractionCapability::Sit, SimInstant::ZERO).unwrap();
+        ledger.interrupt_interaction(NpcId(1), SimInstant::from_ticks(1), "higher priority need").unwrap();
+        assert_eq!(ledger.reserve_nearest(NpcId(2), origin, InteractionCapability::Sit, SimInstant::from_ticks(2)).unwrap().object, WorldObjectId(1));
+    }
 }
