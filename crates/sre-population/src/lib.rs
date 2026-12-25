@@ -1272,7 +1272,7 @@ mod tests {
             ActivityPurpose::Need("rest".into()), SimInstant::ZERO,
         ).unwrap();
         assert_eq!(reservation.object, WorldObjectId(10));
-        assert!(matches!(state.objects.get(WorldObjectId(10)).unwrap().interaction, ObjectInteractionState::Approaching { npc: NpcId(1), .. }));
+        assert!(matches!(&state.objects.get(WorldObjectId(10)).unwrap().interaction, ObjectInteractionState::Approaching { npc: NpcId(1), .. }));
         let approaching = state.follow_npc(NpcId(1), SimInstant::ZERO, 10).unwrap();
         assert_eq!(approaching.active_activity.unwrap().status, ActivityStatus::Approaching);
         assert!(approaching.recent_object_events.iter().any(|event| event.kind == ObjectEventKind::Reserved));
