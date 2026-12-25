@@ -80,12 +80,13 @@ pub struct PopulationTickOptions<'a> {
 }
 impl<'a> PopulationTickOptions<'a> {
     pub fn empty() -> Self {
-        Self { routine_minute: None, routine_disruptions: &[], routine_samples: None,
-            social_interactions: &[], settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
-                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
-                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
-                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
-            object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250 }
+        Self {
+            routine_minute: None, routine_disruptions: &[], routine_samples: None,
+            social_interactions: &[], settlement_ids: &[], settlement_transaction: None,
+            action_catalog: None, object_positions: None,
+            object_interaction_radius_mm: 1_000,
+            object_interaction_progress_per_tick_milli: 250,
+        }
     }
 }
 
@@ -595,6 +596,7 @@ mod tests {
                 routine_minute: Some(500), routine_disruptions: &disruptions,
                 routine_samples: Some(&BTreeMap::from([(77, 100)])), social_interactions: &[],
                 settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
             },
         ).unwrap();
         assert!(event.routine_executions.is_empty());
@@ -629,6 +631,7 @@ mod tests {
                 routine_minute: Some(700), routine_disruptions: &[],
                 routine_samples: Some(&BTreeMap::new()), social_interactions: &[interaction],
                 settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
             },
         ).unwrap();
         assert_eq!(event.social_trust_updates[0].trust_milli, 900);
