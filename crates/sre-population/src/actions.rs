@@ -53,6 +53,7 @@ impl ActionDefinition {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ActionCatalog {
     definitions: BTreeMap<ActionId, ActionDefinition>,
+    #[serde(default)]
     goal_targets: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -73,9 +74,10 @@ impl ActionCatalog {
             || target_facts.iter().any(|fact| fact.trim().is_empty()) {
             return Err(ActionError::InvalidGoalBinding);
         }
-        if self.goal_targets.insert(category.clone(), target_facts).is_some() {
+        if self.goal_targets.contains_key(&category) {
             return Err(ActionError::DuplicateGoalBinding(category));
         }
+        self.goal_targets.insert(category, target_facts);
         Ok(())
     }
     pub fn target_for_goal(&self, category: &str) -> Option<&BTreeSet<String>> {
