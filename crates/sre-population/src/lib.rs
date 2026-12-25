@@ -1253,4 +1253,37 @@ mod tests {
         assert_eq!(view.presence.as_ref().unwrap().location, LocationId(30));
     }
 
+
+    #[test]
+    fn object_interaction_is_reserved_progressed_and_visible_in_follow_view() {
+        let mut state = PopulationState::default();
+        state.npcs.insert(NpcId(1), npc(1, PopulationTier::Full));
+        state.objects.register(WorldObject {
+            id: WorldObjectId(10), kind: WorldObjectKind::Chair, name: "kitchen chair".into(),
+            location: LocationId(5),
+            position: WorldPosition { x_mm: 1_000, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        let reservation = state.identify_and_approach_object(
+            NpcId(1), origin, InteractionCapability::Sit,
+            ActivityPurpose::Need("rest".into()), SimInstant::ZERO,
+        ).unwrap();
+        assert_eq!(reservation.object, WorldObjectId(10));
+        assert!(matches!(state.objects.get(WorldObjectId(10)).unwrap().interaction, ObjectInteractionState::Approaching { npc: NpcId(1), .. }));
+        let approaching = state.follow_npc(NpcId(1), SimInstant::ZERO, 10).unwrap();
+        assert_eq!(approaching.active_activity.unwrap().status, ActivityStatus::Approaching);
+        assert!(approaching.recent_object_events.iter().any(|event| event.kind == ObjectEventKind::Reserved));
+
+        state.start_reserved_object_interaction(NpcId(1), WorldPosition { x_mm: 1_000, y_mm: 0, z_mm: 0 }, 100, SimInstant::from_ticks(1)).unwrap();
+        state.advance_object_interaction(NpcId(1), SimInstant::from_ticks(2), 1_000).unwrap();
+        state.complete_object_interaction(NpcId(1), SimInstant::from_ticks(2)).unwrap();
+        let followed = state.follow_npc(NpcId(1), SimInstant::from_ticks(2), 10).unwrap();
+        assert_eq!(followed.latest_activity.unwrap().status, ActivityStatus::Completed);
+        assert!(followed.recent_object_events.iter().any(|event| event.kind == ObjectEventKind::Completed));
+        assert!(state.objects.reservation_for(NpcId(1)).is_none());
+    }
+
 }
