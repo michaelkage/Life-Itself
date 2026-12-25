@@ -140,3 +140,121 @@ pub enum FollowAdapterError<MovementError, ObserverError> {
     Movement(MovementError),
     Observer(ObserverError),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ActivityPurpose, GoalBook, HouseholdId, InteractionCapability, LifeStage,
+        NpcRecord, ObjectAvailability, ObjectInteractionState, ObjectOwnership,
+        PopulationTier, WorldObject, WorldObjectKind, LocationId,
+    };
+    use std::collections::BTreeSet;
+
+    #[derive(Default)]
+    struct MockMovement {
+        object_requests: Vec<ObjectApproachRequest>,
+        travel_requests: Vec<TravelNavigationRequest>,
+        motion: Option<HostMotionSnapshot>,
+        presented: usize,
+    }
+    impl NpcMovementAdapter for MockMovement {
+        type Error = ();
+        fn request_object_approach(&mut self, request: ObjectApproachRequest) -> Result<(), Self::Error> {
+            self.object_requests.push(request);
+            Ok(())
+        }
+        fn request_purposeful_travel(&mut self, request: TravelNavigationRequest) -> Result<(), Self::Error> {
+            self.travel_requests.push(request);
+            Ok(())
+        }
+        fn observe_motion(&mut self, _owner: NpcId) -> Result<Option<HostMotionSnapshot>, Self::Error> {
+            Ok(self.motion)
+        }
+        fn present_activity(&mut self, _actor_id: u64, _activity: Option<&NpcActivity>) -> Result<(), Self::Error> {
+            self.presented += 1;
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct MockObserver {
+        target: Option<u64>,
+        frames: Vec<NpcFollowFrame>,
+    }
+    impl NpcFollowObserver for MockObserver {
+        type Error = ();
+        fn set_follow_target(&mut self, actor_id: Option<u64>) -> Result<(), Self::Error> {
+            self.target = actor_id;
+            Ok(())
+        }
+        fn publish_follow_frame(&mut self, frame: &NpcFollowFrame) -> Result<(), Self::Error> {
+            self.frames.push(frame.clone());
+            Ok(())
+        }
+    }
+
+    fn population_with_approaching_npc() -> PopulationState {
+        let mut population = PopulationState::default();
+        population.npcs.insert(NpcId(4), NpcRecord {
+            id: NpcId(4), household: HouseholdId(4), life_stage: LifeStage::Adult,
+            birth_tick: sre_core::SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        population.objects.register(WorldObject {
+            id: WorldObjectId(40), kind: WorldObjectKind::Chair, name: "bench".into(),
+            location: LocationId(4), position: WorldPosition { x_mm: 4_000, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        population.identify_and_approach_object(
+            NpcId(4), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            InteractionCapability::Sit, ActivityPurpose::Need("rest".into()),
+            sre_core::SimInstant::from_ticks(1),
+        ).unwrap();
+        population
+    }
+
+    #[test]
+    fn object_approach_dispatch_uses_reserved_target_and_stable_command_id() {
+        let population = population_with_approaching_npc();
+        let mut movement = MockMovement::default();
+        assert!(dispatch_object_approach(&population, NpcId(4), 250, &mut movement).unwrap());
+        let request = movement.object_requests.first().unwrap();
+        assert_eq!(request.command_id, population.objects.reservation_for(NpcId(4)).unwrap().id);
+        assert_eq!(request.object, WorldObjectId(40));
+        assert_eq!(request.destination.x_mm, 4_000);
+        assert_eq!(request.interaction_radius_mm, 250);
+    }
+
+    #[test]
+    fn follow_observation_uses_real_transform_and_authoritative_object_evidence() {
+        let population = population_with_approaching_npc();
+        let mut movement = MockMovement {
+            motion: Some(HostMotionSnapshot {
+                actor_id: 404, position: WorldPosition { x_mm: 1_500, y_mm: 0, z_mm: 0 },
+                navigation: HostNavigationState::Moving,
+            }),
+            ..MockMovement::default()
+        };
+        let mut observer = MockObserver::default();
+        assert!(publish_follow_observation(
+            &population, NpcId(4), sre_core::SimInstant::from_ticks(1), 10,
+            &mut movement, &mut observer,
+        ).unwrap());
+        assert_eq!(observer.target, Some(404));
+        assert_eq!(observer.frames[0].position.x_mm, 1_500);
+        assert!(observer.frames[0].snapshot.recent_object_events.iter()
+            .any(|event| event.kind == crate::ObjectEventKind::Approaching));
+        assert_eq!(movement.presented, 1);
+    }
+
+    #[test]
+    fn entering_a_vehicle_object_does_not_dispatch_a_vehicle_journey() {
+        let population = population_with_approaching_npc();
+        let mut movement = MockMovement::default();
+        assert!(!dispatch_purposeful_travel(&population, NpcId(4), &mut movement).unwrap());
+        assert!(movement.travel_requests.is_empty());
+    }
+}
