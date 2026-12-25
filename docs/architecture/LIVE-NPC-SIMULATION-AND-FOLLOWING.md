@@ -155,7 +155,12 @@ The population crate exposes post-commit engine ports in `adapters.rs`:
   dispatch driving.
 - The host reports actual actor transforms and navigation feedback. That
   sampled position is supplied to a later simulation tick, where interaction
-  range is revalidated before the object lifecycle advances.
+  range is revalidated before the object lifecycle advances. Decisions LOD
+  starts an approach only after the reported position is inside the configured
+  interaction radius. Once started, progress uses elapsed simulation ticks and
+  a bounded per-tick rate. If the host reports the NPC outside the radius, the
+  interaction is interrupted and its reservation is released. Missing host
+  transforms never imply arrival or progress.
 - Activity presentation receives the authoritative active activity (or None
   to clear stale animation).
 - `NpcFollowObserver` receives a frame containing the real actor ID/transform,
