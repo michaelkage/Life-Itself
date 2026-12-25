@@ -57,7 +57,7 @@ pub enum ObjectInteractionState {
     Available,
     Reserved { npc: NpcId, reservation_id: u64, since: SimInstant },
     Approaching { npc: NpcId, reservation_id: u64, since: SimInstant },
-    InProgress { npc: NpcId, reservation_id: u64, started: SimInstant, progress_milli: u16 },
+    InProgress { npc: NpcId, reservation_id: u64, started: SimInstant, last_progress_tick: SimInstant, progress_milli: u16 },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -178,8 +178,8 @@ impl WorldObjectLedger {
     pub fn begin_approach(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectId, ObjectError> {
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
         let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
-        match object.interaction {
-            ObjectInteractionState::Reserved { npc: owner, reservation_id, .. } if owner == npc && reservation_id == reservation.id => {},
+        match &object.interaction {
+            ObjectInteractionState::Reserved { npc: owner, reservation_id, .. } if *owner == npc && *reservation_id == reservation.id => {},
             _ => return Err(ObjectError::ReservationLost(reservation.object)),
         }
         object.interaction = ObjectInteractionState::Approaching { npc, reservation_id: reservation.id, since: tick };
@@ -204,12 +204,12 @@ impl WorldObjectLedger {
             || !object.capabilities.contains(&reservation.capability) {
             return Err(ObjectError::NoLongerUsable(reservation.object));
         }
-        match object.interaction {
+        match &object.interaction {
             ObjectInteractionState::Approaching { npc: owner, reservation_id, .. }
-                if owner == npc && reservation_id == reservation.id => {},
+                if *owner == npc && *reservation_id == reservation.id => {},
             _ => return Err(ObjectError::ReservationLost(reservation.object)),
         }
-        object.interaction = ObjectInteractionState::InProgress { npc, reservation_id: reservation.id, started: tick, progress_milli: 0 };
+        object.interaction = ObjectInteractionState::InProgress { npc, reservation_id: reservation.id, started: tick, last_progress_tick: tick, progress_milli: 0 };
         let id = object.id;
         let name = object.name.clone();
         let position = object.position;
@@ -224,13 +224,13 @@ impl WorldObjectLedger {
         if progress_milli == 0 || progress_milli > 1_000 { return Err(ObjectError::InvalidProgress); }
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
         let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
-        let (started, previous) = match object.interaction {
-            ObjectInteractionState::InProgress { npc: owner, reservation_id, started, progress_milli }
-                if owner == npc && reservation_id == reservation.id => (started, progress_milli),
+        let (started, last_progress_tick, previous) = match &object.interaction {
+            ObjectInteractionState::InProgress { npc: owner, reservation_id, started, last_progress_tick, progress_milli }
+                if *owner == npc && *reservation_id == reservation.id => (*started, *last_progress_tick, *progress_milli),
             _ => return Err(ObjectError::InteractionNotActive(npc)),
         };
-        if tick <= started || progress_milli <= previous { return Err(ObjectError::InvalidProgress); }
-        object.interaction = ObjectInteractionState::InProgress { npc, reservation_id: reservation.id, started, progress_milli };
+        if tick <= last_progress_tick || tick < started || progress_milli <= previous { return Err(ObjectError::InvalidProgress); }
+        object.interaction = ObjectInteractionState::InProgress { npc, reservation_id: reservation.id, started, last_progress_tick: tick, progress_milli };
         let id = object.id;
         let capability = reservation.capability;
         let position = object.position;
@@ -242,9 +242,9 @@ impl WorldObjectLedger {
     pub fn complete_interaction(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
         let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
-        match object.interaction {
+        match &object.interaction {
             ObjectInteractionState::InProgress { npc: owner, reservation_id, progress_milli: 1_000, .. }
-                if owner == npc && reservation_id == reservation.id => {},
+                if *owner == npc && *reservation_id == reservation.id => {},
             _ => return Err(ObjectError::InteractionNotComplete(npc)),
         }
         if reservation.capability == InteractionCapability::Take {
@@ -275,9 +275,12 @@ impl WorldObjectLedger {
         let object = self.objects.get_mut(&id).ok_or(ObjectError::UnknownObject(id))?;
         object.availability = availability;
         if availability != ObjectAvailability::Available {
-            if let ObjectInteractionState::Reserved { npc, reservation_id, .. }
+            if let Some((npc, reservation_id)) = match &object.interaction {
+                ObjectInteractionState::Reserved { npc, reservation_id, .. }
                 | ObjectInteractionState::Approaching { npc, reservation_id, .. }
-                | ObjectInteractionState::InProgress { npc, reservation_id, .. } = object.interaction {
+                | ObjectInteractionState::InProgress { npc, reservation_id, .. } => Some((*npc, *reservation_id)),
+                ObjectInteractionState::Available => None,
+            } {
                 self.reservations.remove(&reservation_id);
                 object.interaction = ObjectInteractionState::Available;
                 let event = self.emit(npc, id, tick, ObjectEventKind::BecameUnavailable, InteractionCapability::Inspect,
