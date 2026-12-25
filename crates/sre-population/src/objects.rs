@@ -20,10 +20,10 @@ pub struct WorldPosition { pub x_mm: i64, pub y_mm: i64, pub z_mm: i64 }
 
 impl WorldPosition {
     pub fn distance_squared_mm(self, other: Self) -> u128 {
-        let dx = i128::from(self.x_mm) - i128::from(other.x_mm);
-        let dy = i128::from(self.y_mm) - i128::from(other.y_mm);
-        let dz = i128::from(self.z_mm) - i128::from(other.z_mm);
-        (dx * dx + dy * dy + dz * dz) as u128
+        let dx = (i128::from(self.x_mm) - i128::from(other.x_mm)).unsigned_abs();
+        let dy = (i128::from(self.y_mm) - i128::from(other.y_mm)).unsigned_abs();
+        let dz = (i128::from(self.z_mm) - i128::from(other.z_mm)).unsigned_abs();
+        dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)).saturating_add(dz.saturating_mul(dz))
     }
 }
 
@@ -78,7 +78,7 @@ pub struct WorldObject {
 impl WorldObject {
     pub fn validate(&self) -> Result<(), ObjectError> {
         if self.id.0 == 0 || self.name.trim().is_empty() || self.capabilities.is_empty()
-            || matches!(self.interaction, ObjectInteractionState::InProgress { progress_milli, .. } if progress_milli > 1_000)
+            || matches!(&self.interaction, ObjectInteractionState::InProgress { progress_milli, .. } if *progress_milli > 1_000)
         { return Err(ObjectError::InvalidObject(self.id)); }
         if self.quantity == Some(0) && self.capabilities.contains(&InteractionCapability::Take) {
             return Err(ObjectError::InvalidObject(self.id));
@@ -89,7 +89,7 @@ impl WorldObject {
         self.availability == ObjectAvailability::Available
             && self.ownership.allows(npc)
             && self.capabilities.contains(&capability)
-            && matches!(self.interaction, ObjectInteractionState::Available)
+            && matches!(&self.interaction, ObjectInteractionState::Available)
             && self.quantity != Some(0)
     }
 }
@@ -168,8 +168,10 @@ impl WorldObjectLedger {
         let reservation = ObjectReservation { id, npc, object: object_id, capability, reserved_tick: tick };
         self.reservations.insert(id, reservation.clone());
         self.next_reservation_id = id;
-        self.emit(npc, object_id, tick, ObjectEventKind::Discovered, capability, format!("identified usable {} {}", object.name, object.id.0), object.position, 0)?;
-        self.emit(npc, object_id, tick, ObjectEventKind::Reserved, capability, format!("reserved {} exclusively", object.name), object.position, 0)?;
+        let object_name = object.name.clone();
+        let object_position = object.position;
+        self.emit(npc, object_id, tick, ObjectEventKind::Discovered, capability, format!("identified usable {object_name} {}", object_id.0), object_position, 0)?;
+        self.emit(npc, object_id, tick, ObjectEventKind::Reserved, capability, format!("reserved {object_name} exclusively"), object_position, 0)?;
         Ok(reservation)
     }
 
@@ -281,10 +283,12 @@ impl WorldObjectLedger {
                 | ObjectInteractionState::InProgress { npc, reservation_id, .. } => Some((*npc, *reservation_id)),
                 ObjectInteractionState::Available => None,
             } {
+                let name = object.name.clone();
+                let position = object.position;
                 self.reservations.remove(&reservation_id);
                 object.interaction = ObjectInteractionState::Available;
                 let event = self.emit(npc, id, tick, ObjectEventKind::BecameUnavailable, InteractionCapability::Inspect,
-                    format!("{} became unavailable; reservation released", object.name), object.position, 0)?;
+                    format!("{name} became unavailable; reservation released"), position, 0)?;
                 let _ = event;
             }
         }
