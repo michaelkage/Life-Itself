@@ -235,6 +235,10 @@ pub struct NpcFollowSnapshot {
     pub journey: Option<crate::TravelJourney>,
     /// Real object discovery, reservation, approach and interaction outcomes.
     pub recent_object_events: Vec<crate::WorldObjectEvent>,
+    /// Concrete consequences visible to the observer, not just symbolic activity labels.
+    pub inventory: BTreeMap<u64, u32>,
+    pub action_facts: BTreeSet<String>,
+    pub recent_action_events: Vec<crate::ActionEvent>,
 }
 
 fn validate_activity(activity: &NpcActivity) -> Result<(), ActivityError> {
