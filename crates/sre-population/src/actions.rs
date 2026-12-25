@@ -109,7 +109,7 @@ impl ActionCatalog {
             || target_facts.iter().any(|fact| fact.trim().is_empty()) {
             return Err(ActionError::InvalidGoalBinding);
         }
-        if self.goal_targets.contains_key(&category) {
+        if self.goal_targets.contains_key(&category) || self.object_goal_targets.contains_key(&category) {
             return Err(ActionError::DuplicateGoalBinding(category));
         }
         self.goal_targets.insert(category, target_facts);
@@ -126,7 +126,7 @@ impl ActionCatalog {
     ) -> Result<(), ActionError> {
         let category = category.into();
         if category.trim().is_empty() { return Err(ActionError::InvalidObjectGoalBinding); }
-        if self.object_goal_targets.contains_key(&category) {
+        if self.object_goal_targets.contains_key(&category) || self.goal_targets.contains_key(&category) {
             return Err(ActionError::DuplicateObjectGoalBinding(category));
         }
         self.object_goal_targets.insert(category, capability);
