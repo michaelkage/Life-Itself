@@ -919,7 +919,22 @@ impl PopulationState {
         if !self.roster().contains(&owner) { return None; }
         let mut snapshot = self.activities.follow(owner, tick, recent_limit);
         snapshot.presence = self.presence.get(owner).cloned();
-        snapshot.recent_object_events = self.objects.events(owner).filter(|event| event.tick <= tick).cloned().collect();
+        snapshot.recent_object_events = self.objects.events(owner)
+            .filter(|event| event.tick <= tick).cloned().collect();
+        if snapshot.recent_object_events.len() > recent_limit {
+            let excess = snapshot.recent_object_events.len() - recent_limit;
+            snapshot.recent_object_events.drain(0..excess);
+        }
+        if let Some(action_state) = self.actions.state(owner) {
+            snapshot.inventory = action_state.inventory.clone();
+            snapshot.action_facts = action_state.facts.clone();
+        }
+        snapshot.recent_action_events = self.actions.events(owner)
+            .filter(|event| event.tick <= tick).cloned().collect();
+        if snapshot.recent_action_events.len() > recent_limit {
+            let excess = snapshot.recent_action_events.len() - recent_limit;
+            snapshot.recent_action_events.drain(0..excess);
+        }
         snapshot.journey = self.travel.journeys()
             .filter(|journey| journey.owner == owner && journey.started_tick <= tick)
             .max_by_key(|journey| (journey.started_tick, journey.id))
