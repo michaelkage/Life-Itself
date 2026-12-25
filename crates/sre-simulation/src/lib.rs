@@ -785,4 +785,52 @@ mod tests {
         assert_eq!(follow.recent_object_events.last().unwrap().object, WorldObjectId(800));
     }
 
+    #[test]
+    fn host_position_drives_real_object_arrival_progress_and_inventory_outcome() {
+        let mut state = funded_state();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(81), owner: NpcId(81), category: "collect".into(), priority_milli: 900,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 1_000, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        state.population.npcs.insert(NpcId(81), NpcRecord {
+            id: NpcId(81), household: HouseholdId(81), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(81), status: PresenceStatus::AtLocation, location: LocationId(81),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(810), kind: WorldObjectKind::Item, name: "apple".into(),
+            location: LocationId(81), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Take]),
+            interaction: ObjectInteractionState::Available, quantity: Some(1),
+        }).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_goal_object_target("collect", InteractionCapability::Take).unwrap();
+        let positions = BTreeMap::from([(NpcId(81), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        for tick in 1..=6 {
+            let options = PopulationTickOptions {
+                action_catalog: Some(&catalog),
+                object_positions: Some(&positions),
+                ..PopulationTickOptions::empty()
+            };
+            runtime.execute_population_tick_with_households(
+                SimInstant::from_ticks(tick), &LodCadence::default(),
+                &BTreeMap::new(), &BTreeSet::new(), options,
+            ).unwrap();
+        }
+        assert_eq!(runtime.state().population.objects.get(WorldObjectId(810)).unwrap().quantity, Some(0));
+        let follow = runtime.state().population.follow_npc(NpcId(81), SimInstant::from_ticks(6), 20).unwrap();
+        assert_eq!(follow.inventory.get(&810), Some(&1));
+        assert!(follow.action_facts.contains("object/810/interaction/take"));
+        assert!(follow.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Completed));
+        assert_eq!(follow.latest_activity.unwrap().status, sre_population::ActivityStatus::Completed);
+    }
+
 }
