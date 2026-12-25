@@ -736,6 +736,7 @@ impl PopulationState {
         let mut output = Vec::new();
         for owner in due_owners {
             let Some(action_state) = self.actions.state(*owner) else { continue; };
+            if action_state.active.is_none() && self.activities.active(*owner).is_some() { continue; }
             if action_state.active.is_some() {
                 let record = self.npcs.get_mut(owner).ok_or(PopulationError::RosterMismatch)?;
                 if let Some(event) = self.actions.advance(*owner, tick, catalog, &mut self.activities, &mut record.goals)? {
