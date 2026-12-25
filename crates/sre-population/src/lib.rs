@@ -502,7 +502,6 @@ impl TravelLedger {
                 && closed_edges.contains(&journey.edges[journey.edge_index].id);
             if current_edge_closed {
                 journey.status = JourneyStatus::Blocked;
-                budget = 0;
             } else {
                 if journey.status == JourneyStatus::Blocked {
                     journey.status = JourneyStatus::Travelling;
