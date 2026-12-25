@@ -73,11 +73,17 @@ pub struct PopulationTickOptions<'a> {
     pub action_catalog: Option<&'a ActionCatalog>,
     /// Live actor positions supplied by the engine adapter for spatial object selection.
     pub object_positions: Option<&'a BTreeMap<NpcId, WorldPosition>>,
+    /// Host-validated interaction radius in millimetres.
+    pub object_interaction_radius_mm: u64,
+    /// Progress per elapsed simulation tick after physical arrival.
+    pub object_interaction_progress_per_tick_milli: u16,
 }
 impl<'a> PopulationTickOptions<'a> {
     pub fn empty() -> Self {
         Self { routine_minute: None, routine_disruptions: &[], routine_samples: None,
-            social_interactions: &[], settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None }
+            social_interactions: &[], settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
+            object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250 }
     }
 }
 
@@ -586,6 +592,7 @@ mod tests {
                 routine_minute: None, routine_disruptions: &[], routine_samples: None,
                 social_interactions: &[], settlement_ids: &[901],
                 settlement_transaction: Some(TransactionId(901)), action_catalog: None, object_positions: None,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250,
             },
         ).unwrap();
         assert_eq!(event.settled_obligation_ids, vec![901]);
