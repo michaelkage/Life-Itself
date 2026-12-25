@@ -197,6 +197,8 @@ pub struct NpcActionState {
     pub plan: Option<ActionPlan>,
     pub active: Option<ActiveAction>,
     pub completed_executions: BTreeSet<u64>,
+    #[serde(default)]
+    pub applied_object_events: BTreeSet<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -220,6 +222,47 @@ impl ActionRuntime {
         if state.active.is_some() || state.plan.is_some() { return Err(ActionError::StateInUse(owner)); }
         state.facts = facts;
         state.resources = resources;
+        Ok(())
+    }
+
+    /// Applies a completed world-object interaction to authoritative NPC facts
+    /// and inventory. The per-NPC event identity makes delivery idempotent.
+    pub fn apply_object_completion(
+        &mut self,
+        owner: NpcId,
+        event_id: u64,
+        object_id: u64,
+        capability: crate::InteractionCapability,
+    ) -> Result<(), ActionError> {
+        if event_id == 0 || object_id == 0 {
+            return Err(ActionError::InvalidObjectCompletion);
+        }
+        let state = self.npcs.entry(owner).or_default();
+        if state.applied_object_events.contains(&(event_id, object_id)) {
+            return Ok(());
+        }
+        let mut staged = state.clone();
+        if capability == crate::InteractionCapability::Take {
+            let current = staged.inventory.get(&object_id).copied().unwrap_or(0);
+            let next = current.checked_add(1).ok_or(ActionError::InventoryOverflow(object_id))?;
+            staged.inventory.insert(object_id, next);
+        }
+        staged.facts.insert(format!(
+            "object/{object_id}/interaction/{}",
+            match capability {
+                crate::InteractionCapability::Sit => "sit",
+                crate::InteractionCapability::Work => "work",
+                crate::InteractionCapability::Take => "take",
+                crate::InteractionCapability::Use => "use",
+                crate::InteractionCapability::Open => "open",
+                crate::InteractionCapability::Inspect => "inspect",
+                crate::InteractionCapability::EnterVehicle => "enter_vehicle",
+                crate::InteractionCapability::Refuel => "refuel",
+                crate::InteractionCapability::Repair => "repair",
+            }
+        ));
+        staged.applied_object_events.insert((event_id, object_id));
+        *state = staged;
         Ok(())
     }
 
@@ -421,6 +464,7 @@ pub enum ActionError {
     #[error("action {0:?} already has inventory effects bound")] DuplicateInventoryBinding(ActionId),
     #[error("inventory item {0} quantity would become negative")] InventoryUnderflow(u64),
     #[error("inventory item {0} quantity overflowed")] InventoryOverflow(u64),
+    #[error("world-object completion identity is invalid")] InvalidObjectCompletion,
     #[error("goal category {0} already has an action target binding")] DuplicateGoalBinding(String),
     #[error("NPC {0:?} action state is in use")] StateInUse(NpcId),
     #[error("NPC {0:?} has no action state")] UnknownNpc(NpcId),
@@ -512,6 +556,17 @@ mod tests {
         runtime.start_next(NpcId(1), SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
         runtime.advance(NpcId(1), SimInstant::from_ticks(3), &catalog, &mut activities, &mut goals).unwrap();
         assert_eq!(runtime.state(NpcId(1)).unwrap().inventory, BTreeMap::from([(10, 1), (20, 1)]));
+    }
+
+    #[test]
+    fn object_completion_transfers_taken_item_and_records_idempotent_fact() {
+        let mut runtime = ActionRuntime::default();
+        runtime.apply_object_completion(NpcId(7), 11, 900, crate::InteractionCapability::Take).unwrap();
+        let state = runtime.state(NpcId(7)).unwrap();
+        assert_eq!(state.inventory.get(&900), Some(&1));
+        assert!(state.facts.contains("object/900/interaction/take"));
+        runtime.apply_object_completion(NpcId(7), 11, 900, crate::InteractionCapability::Take).unwrap();
+        assert_eq!(runtime.state(NpcId(7)).unwrap().inventory.get(&900), Some(&1));
     }
 
     #[test]
