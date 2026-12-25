@@ -231,7 +231,7 @@ pub struct NpcFollowSnapshot {
     pub history_count: usize,
     /// Authoritative presence and route state, not a camera-side approximation.
     pub presence: Option<crate::NpcPresence>,
-    pub journey: Option<crate::TravelJourney>,
+    pub journey: Option<crate::TravelJourney>,\n    /// Real object discovery, reservation, approach and interaction outcomes.\n    pub recent_object_events: Vec<crate::WorldObjectEvent>,
 }
 
 fn validate_activity(activity: &NpcActivity) -> Result<(), ActivityError> {
