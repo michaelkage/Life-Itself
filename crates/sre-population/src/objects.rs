@@ -155,14 +155,14 @@ impl WorldObjectLedger {
 
     /// Reserves the nearest valid target before an NPC approaches it. A
     /// reservation is exclusive across all NPCs and interaction types.
-    pub fn reserve_nearest(&mut self, npc: NpcId, position: WorldPosition, capability: InteractionCapability, tick: SimInstant) -> Result<ObjectReservation, ObjectError> {
+    pub fn reserve_nearest(&mut self, npc: NpcId, position: WorldPosition, capability: InteractionCapability, tick: SimInstant) -> Result<ObjectReservation, ObjectError>  {
         let mut staged = self.clone();
         let result = staged.reserve_nearest_inner(npc, position, capability, tick)?;
         *self = staged;
         Ok(result)
     }
 
-    fn reserve_nearest_inner(
+
         &mut self, npc: NpcId, position: WorldPosition, capability: InteractionCapability,
         tick: SimInstant,
     ) -> Result<ObjectReservation, ObjectError> {
@@ -170,6 +170,7 @@ impl WorldObjectLedger {
         let object_id = self.nearest_usable(npc, position, capability)
             .map(|object| object.id).ok_or(ObjectError::NoUsableObject(capability))?;
         let id = self.next_reservation_id.checked_add(1).ok_or(ObjectError::ReservationIdExhausted)?;
+        self.ensure_event_capacity(npc, 2)?;
         let object = self.objects.get_mut(&object_id).expect("selected object exists");
         object.interaction = ObjectInteractionState::Reserved { npc, reservation_id: id, since: tick };
         let reservation = ObjectReservation { id, npc, object: object_id, capability, reserved_tick: tick };
@@ -184,20 +185,21 @@ impl WorldObjectLedger {
 
     /// Marks a reserved object as the NPC's approach target. Physical movement
     /// is driven by the host navigation adapter; this ledger never teleports.
-    pub fn begin_approach(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectId, ObjectError> {
+    pub fn begin_approach(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectId, ObjectError>  {
         let mut staged = self.clone();
         let result = staged.begin_approach_inner(npc, tick)?;
         *self = staged;
         Ok(result)
     }
 
-    fn begin_approach_inner(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectId, ObjectError> {
+&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectId, ObjectError> {
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
         let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
         match &object.interaction {
             ObjectInteractionState::Reserved { npc: owner, reservation_id, .. } if *owner == npc && *reservation_id == reservation.id => {},
             _ => return Err(ObjectError::ReservationLost(reservation.object)),
         }
+        self.ensure_event_capacity(npc, 1)?;
         object.interaction = ObjectInteractionState::Approaching { npc, reservation_id: reservation.id, since: tick };
         let id = object.id;
         let name = object.name.clone();
@@ -209,14 +211,14 @@ impl WorldObjectLedger {
     /// Starts an interaction only after the host reports arrival within the
     /// interaction radius. Ownership, availability and reservation are
     /// revalidated at the point of use.
-    pub fn arrive_and_start(&mut self, npc: NpcId, npc_position: WorldPosition, radius_mm: u64, tick: SimInstant) -> Result<WorldObjectId, ObjectError> {
+    pub fn arrive_and_start(&mut self, npc: NpcId, npc_position: WorldPosition, radius_mm: u64, tick: SimInstant) -> Result<WorldObjectId, ObjectError>  {
         let mut staged = self.clone();
         let result = staged.arrive_and_start_inner(npc, npc_position, radius_mm, tick)?;
         *self = staged;
         Ok(result)
     }
 
-    fn arrive_and_start_inner(
+
         &mut self, npc: NpcId, npc_position: WorldPosition, radius_mm: u64, tick: SimInstant,
     ) -> Result<WorldObjectId, ObjectError> {
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
@@ -232,6 +234,7 @@ impl WorldObjectLedger {
                 if *owner == npc && *reservation_id == reservation.id => {},
             _ => return Err(ObjectError::ReservationLost(reservation.object)),
         }
+        self.ensure_event_capacity(npc, 2)?;
         object.interaction = ObjectInteractionState::InProgress { npc, reservation_id: reservation.id, started: tick, last_progress_tick: tick, progress_milli: 0 };
         let id = object.id;
         let name = object.name.clone();
@@ -241,14 +244,14 @@ impl WorldObjectLedger {
         Ok(id)
     }
 
-    pub fn advance_interaction(&mut self, npc: NpcId, tick: SimInstant, progress_milli: u16) -> Result<WorldObjectEvent, ObjectError> {
+    pub fn advance_interaction(&mut self, npc: NpcId, tick: SimInstant, progress_milli: u16) -> Result<WorldObjectEvent, ObjectError>  {
         let mut staged = self.clone();
         let result = staged.advance_interaction_inner(npc, tick, progress_milli)?;
         *self = staged;
         Ok(result)
     }
 
-    fn advance_interaction_inner(
+
         &mut self, npc: NpcId, tick: SimInstant, progress_milli: u16,
     ) -> Result<WorldObjectEvent, ObjectError> {
         if progress_milli == 0 || progress_milli > 1_000 { return Err(ObjectError::InvalidProgress); }
@@ -260,6 +263,7 @@ impl WorldObjectLedger {
             _ => return Err(ObjectError::InteractionNotActive(npc)),
         };
         if tick <= last_progress_tick || tick < started || progress_milli <= previous { return Err(ObjectError::InvalidProgress); }
+        self.ensure_event_capacity(npc, 1)?;
         object.interaction = ObjectInteractionState::InProgress { npc, reservation_id: reservation.id, started, last_progress_tick: tick, progress_milli };
         let id = object.id;
         let capability = reservation.capability;
@@ -269,14 +273,14 @@ impl WorldObjectLedger {
 
     /// Completes the interaction exactly once and releases the exclusive
     /// reservation. Taking an item decrements its world stock atomically.
-    pub fn complete_interaction(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
+    pub fn complete_interaction(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError>  {
         let mut staged = self.clone();
         let result = staged.complete_interaction_inner(npc, tick)?;
         *self = staged;
         Ok(result)
     }
 
-    fn complete_interaction_inner(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
+&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
         let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
         let last_progress_tick = match &object.interaction {
@@ -285,6 +289,7 @@ impl WorldObjectLedger {
             _ => return Err(ObjectError::InteractionNotComplete(npc)),
         };
         if tick < last_progress_tick { return Err(ObjectError::InvalidProgress); }
+        self.ensure_event_capacity(npc, 1)?;
         if reservation.capability == InteractionCapability::Take {
             if let Some(quantity) = object.quantity.as_mut() {
                 *quantity = quantity.checked_sub(1).ok_or(ObjectError::ObjectOutOfStock(object.id))?;
@@ -299,31 +304,32 @@ impl WorldObjectLedger {
         self.emit(npc, id, tick, ObjectEventKind::Completed, reservation.capability, format!("completed {:?} interaction with {name}", reservation.capability), position, 1_000)
     }
 
-    pub fn interrupt_interaction(&mut self, npc: NpcId, tick: SimInstant, reason: &str) -> Result<WorldObjectEvent, ObjectError> {
+    pub fn interrupt_interaction(&mut self, npc: NpcId, tick: SimInstant, reason: &str) -> Result<WorldObjectEvent, ObjectError>  {
         let mut staged = self.clone();
         let result = staged.interrupt_interaction_inner(npc, tick, reason)?;
         *self = staged;
         Ok(result)
     }
 
-    fn interrupt_interaction_inner(&mut self, npc: NpcId, tick: SimInstant, reason: &str) -> Result<WorldObjectEvent, ObjectError> {
+&mut self, npc: NpcId, tick: SimInstant, reason: &str) -> Result<WorldObjectEvent, ObjectError> {
         if reason.trim().is_empty() { return Err(ObjectError::EmptyDescription); }
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
         let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+        self.ensure_event_capacity(npc, 1)?;
         object.interaction = ObjectInteractionState::Available;
         let position = object.position;
         self.reservations.remove(&reservation.id);
         self.emit(npc, reservation.object, tick, ObjectEventKind::Interrupted, reservation.capability, reason.to_owned(), position, 0)
     }
 
-    pub fn set_availability(&mut self, id: WorldObjectId, availability: ObjectAvailability, tick: SimInstant) -> Result<(), ObjectError> {
+    pub fn set_availability(&mut self, id: WorldObjectId, availability: ObjectAvailability, tick: SimInstant) -> Result<(), ObjectError>  {
         let mut staged = self.clone();
-        staged.set_availability_inner(id, availability, tick)?;
+        let result = staged.set_availability_inner(id, availability, tick)?;
         *self = staged;
-        Ok(())
+        Ok(result)
     }
 
-    fn set_availability_inner(&mut self, id: WorldObjectId, availability: ObjectAvailability, tick: SimInstant) -> Result<(), ObjectError> {
+&mut self, id: WorldObjectId, availability: ObjectAvailability, tick: SimInstant) -> Result<(), ObjectError> {
         let object = self.objects.get_mut(&id).ok_or(ObjectError::UnknownObject(id))?;
         object.availability = availability;
         if availability != ObjectAvailability::Available {
@@ -342,6 +348,12 @@ impl WorldObjectLedger {
                 let _ = event;
             }
         }
+        Ok(())
+    }
+
+    fn ensure_event_capacity(&self, npc: NpcId, count: u64) -> Result<(), ObjectError> {
+        let next = self.next_event_id.get(&npc).copied().unwrap_or(1);
+        next.checked_add(count).ok_or(ObjectError::EventIdExhausted(npc))?;
         Ok(())
     }
 
