@@ -411,7 +411,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney};
+    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -831,6 +831,77 @@ mod tests {
         let follow = runtime.state().population.follow_npc(NpcId(80), SimInstant::from_ticks(1), 10).unwrap();
         assert_eq!(follow.active_activity.unwrap().status, sre_population::ActivityStatus::Approaching);
         assert_eq!(follow.recent_object_events.last().unwrap().object, WorldObjectId(800));
+    }
+
+    #[test]
+    fn host_route_feedback_controls_vehicle_progress_and_blocked_resume() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(93), NpcRecord {
+            id: NpcId(93), household: HouseholdId(93), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(93), status: PresenceStatus::AtLocation, location: LocationId(1),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        let journey = TravelJourney {
+            id: 930, owner: NpcId(93), origin: LocationId(1), destination: LocationId(3),
+            path: vec![LocationId(1), LocationId(2), LocationId(3)],
+            edges: vec![
+                RouteEdge { id: RouteEdgeId(931), from: LocationId(1), to: LocationId(2), cost_units: 10 },
+                RouteEdge { id: RouteEdgeId(932), from: LocationId(2), to: LocationId(3), cost_units: 10 },
+            ],
+            edge_index: 0, edge_progress: 0, started_tick: SimInstant::ZERO,
+            arrived_tick: None, status: JourneyStatus::Travelling,
+        };
+        state.population.start_purposeful_travel(
+            journey, TravelPurpose::Need("deliver a package".into()), true,
+        ).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let budgets = BTreeMap::from([(NpcId(93), 999)]);
+        let feedback = [HostTravelFeedback {
+            owner: NpcId(93), journey_id: 930, edge_index: 0,
+            edge_progress_units: 4, navigation: HostNavigationState::Moving,
+        }];
+        let options = PopulationTickOptions {
+            host_travel_feedback: &feedback,
+            ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(), &budgets, &BTreeSet::new(), options,
+        ).unwrap();
+        let current = runtime.state().population.travel.journey(930).unwrap();
+        assert_eq!(current.edge_progress, 4);
+        assert_eq!(current.edge_index, 0);
+
+        let blocked = [HostTravelFeedback {
+            owner: NpcId(93), journey_id: 930, edge_index: 0,
+            edge_progress_units: 4, navigation: HostNavigationState::Blocked,
+        }];
+        let options = PopulationTickOptions {
+            host_travel_feedback: &blocked,
+            ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(2), &LodCadence::default(), &budgets, &BTreeSet::new(), options,
+        ).unwrap();
+        assert_eq!(runtime.state().population.travel.journey(930).unwrap().status, JourneyStatus::Blocked);
+
+        let resumed = [HostTravelFeedback {
+            owner: NpcId(93), journey_id: 930, edge_index: 0,
+            edge_progress_units: 7, navigation: HostNavigationState::Moving,
+        }];
+        let options = PopulationTickOptions {
+            host_travel_feedback: &resumed,
+            ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(3), &LodCadence::default(), &budgets, &BTreeSet::new(), options,
+        ).unwrap();
+        let current = runtime.state().population.travel.journey(930).unwrap();
+        assert_eq!(current.edge_progress, 7);
+        assert_eq!(current.status, JourneyStatus::Travelling);
     }
 
     #[test]
