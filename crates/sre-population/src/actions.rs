@@ -412,6 +412,7 @@ mod tests {
         assert!(runtime.state(NpcId(1)).unwrap().facts.contains("meal_ready"));
         assert_eq!(goals.get(GoalId(1)).unwrap().status, GoalStatus::Completed);
         assert_eq!(activities.history(NpcId(1)).count(), 1);
+        assert!(runtime.state(NpcId(1)).unwrap().plan.is_none());
     }
 
     #[test]
@@ -428,5 +429,6 @@ mod tests {
         assert_eq!(runtime.state(NpcId(1)).unwrap().resources.get(&ResourceId(1)), Some(&1));
         assert_eq!(activities.history(NpcId(1)).next().unwrap().status, ActivityStatus::Interrupted);
         assert!(!runtime.state(NpcId(1)).unwrap().facts.contains("meal_ready"));
+        assert!(runtime.state(NpcId(1)).unwrap().plan.is_none());
     }
 }
