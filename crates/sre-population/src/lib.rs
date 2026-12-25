@@ -498,20 +498,24 @@ impl TravelLedger {
             let Some(mut budget) = budgets.get(&journey.owner).copied() else { continue; };
             let initial = journey.path[journey.edge_index];
             let original_budget = budget;
-            if journey.status == JourneyStatus::Blocked
-                && journey.edge_index < journey.edges.len()
-                && !closed_edges.contains(&journey.edges[journey.edge_index].id)
-            {
-                journey.status = JourneyStatus::Travelling;
-            }
-            while budget > 0 && journey.edge_index < journey.edges.len() {
-                let edge = &journey.edges[journey.edge_index];
-                if closed_edges.contains(&edge.id) { journey.status = JourneyStatus::Blocked; break; }
-                journey.status = JourneyStatus::Travelling;
-                let used = budget.min(edge.cost_units - journey.edge_progress);
-                journey.edge_progress += used;
-                budget -= used;
-                if journey.edge_progress == edge.cost_units { journey.edge_index += 1; journey.edge_progress = 0; }
+            let current_edge_closed = journey.edge_index < journey.edges.len()
+                && closed_edges.contains(&journey.edges[journey.edge_index].id);
+            if current_edge_closed {
+                journey.status = JourneyStatus::Blocked;
+                budget = 0;
+            } else {
+                if journey.status == JourneyStatus::Blocked {
+                    journey.status = JourneyStatus::Travelling;
+                }
+                while budget > 0 && journey.edge_index < journey.edges.len() {
+                    let edge = &journey.edges[journey.edge_index];
+                    if closed_edges.contains(&edge.id) { journey.status = JourneyStatus::Blocked; break; }
+                    journey.status = JourneyStatus::Travelling;
+                    let used = budget.min(edge.cost_units - journey.edge_progress);
+                    journey.edge_progress += used;
+                    budget -= used;
+                    if journey.edge_progress == edge.cost_units { journey.edge_index += 1; journey.edge_progress = 0; }
+                }
             }
             let arrived = journey.edge_index == journey.edges.len();
             if arrived { journey.status = JourneyStatus::Arrived; journey.arrived_tick = Some(tick); }
