@@ -881,6 +881,15 @@ impl PopulationState {
         Ok(event)
     }
 
+    /// Explicitly ends a completed seated/workstation session. Occupancy is
+    /// persistent state and is never released by elapsed time or LOD cadence.
+    pub fn vacate_object(&mut self, owner: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, PopulationError> {
+        let mut staged_objects = self.objects.clone();
+        let event = staged_objects.vacate(owner, tick)?;
+        self.objects = staged_objects;
+        Ok(event)
+    }
+
     /// Starts travel only when an explicit life goal, need, relationship,
     /// employment, emergency, or player command explains the destination.
     /// Both ledgers are staged before either is published.
@@ -928,6 +937,10 @@ impl PopulationState {
         if !self.roster().contains(&owner) { return None; }
         let mut snapshot = self.activities.follow(owner, tick, recent_limit);
         snapshot.presence = self.presence.get(owner).cloned();
+        snapshot.occupied_object = self.objects.iter().find(|object| matches!(
+            object.interaction,
+            ObjectInteractionState::Occupied { npc, .. } if npc == owner
+        )).cloned();
         snapshot.recent_object_events = self.objects.events(owner)
             .filter(|event| event.tick <= tick).cloned().collect();
         if snapshot.recent_object_events.len() > recent_limit {
