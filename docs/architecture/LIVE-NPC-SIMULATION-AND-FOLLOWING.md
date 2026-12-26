@@ -205,3 +205,6 @@ A completed `Sit` or `Work` interaction transitions the object to an exclusive `
 Occupancy has no wall-clock expiry and is not cleared by LOD cadence. The owning NPC must explicitly vacate through the population API, or an authoritative availability change (for example, a workstation closing) ends the session and emits reservation-scoped terminal evidence. Follow snapshots expose the currently occupied object independently of the completed activity, so observers can distinguish "finished an interaction" from "no longer using the object".
 
 Host approach dispatch is limited to Reserved/Approaching states. Once the NPC arrives, starts interacting, or becomes the occupant, repeated post-commit dispatch cannot accidentally restart pathfinding toward the same object.
+
+
+Host transform feedback also ends occupancy: on a Decisions tick with a valid actor transform, an occupied NPC is released only when the real transform is outside the object's configured interaction radius. Missing transform feedback leaves occupancy intact, regardless of elapsed simulation time. The explicit vacate API remains available to hosts that receive a stronger engine-side seat/interaction-ended signal.
