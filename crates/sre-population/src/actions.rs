@@ -414,10 +414,28 @@ impl ActionRuntime {
         Ok(Some(active))
     }
 
+    /// Advances an action as an atomic domain transition. Action state,
+    /// activity evidence, and goal progress publish together or not at all.
+    pub fn advance(
+        &mut self, owner: NpcId, tick: SimInstant, catalog: &ActionCatalog,
+        activities: &mut NpcActivityLedger, goals: &mut GoalBook,
+    ) -> Result<Option<ActionEvent>, ActionError> {
+        let mut staged_runtime = self.clone();
+        let mut staged_activities = activities.clone();
+        let mut staged_goals = goals.clone();
+        let event = staged_runtime.advance_staged(
+            owner, tick, catalog, &mut staged_activities, &mut staged_goals,
+        )?;
+        *self = staged_runtime;
+        *activities = staged_activities;
+        *goals = staged_goals;
+        Ok(event)
+    }
+
     /// Advances one simulation tick. Preconditions are revalidated; no effects
     /// are applied until the final tick. A failed precondition interrupts and
     /// refunds reserved costs.
-    pub fn advance(
+    fn advance_staged(
         &mut self, owner: NpcId, tick: SimInstant, catalog: &ActionCatalog,
         activities: &mut NpcActivityLedger, goals: &mut GoalBook,
     ) -> Result<Option<ActionEvent>, ActionError> {
@@ -646,8 +664,14 @@ mod tests {
         let mut activities = NpcActivityLedger::default();
         let mut goals = goals();
         runtime.start_next(NpcId(1), SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
+        let before_runtime = runtime.clone();
+        let before_activities = activities.clone();
+        let before_goals = goals.clone();
         let error = runtime.advance(NpcId(1), SimInstant::from_ticks(3), &catalog, &mut activities, &mut goals).unwrap_err();
         assert_eq!(error, ActionError::NeedOutOfRange);
+        assert_eq!(runtime, before_runtime, "failed need effects must not partially publish action state");
+        assert_eq!(activities, before_activities, "failed need effects must not publish activity evidence");
+        assert_eq!(goals, before_goals, "failed need effects must not publish goal progress");
     }
 
     #[test]
