@@ -1,0 +1,1193 @@
+//! Cross-subsystem simulation composition and durable tick checkpoints.
+//!
+//! This crate is the composition root for authoritative economy and world
+//! state. Subsystems stage against one shared state image; only the runtime
+//! coordinator can publish the tick and its canonical event batch.
+
+use serde::{Deserialize, Serialize};
+use sre_config::GameplayConfig;
+use sre_core::SimInstant;
+use sre_domain::EventOrder;
+use sre_events::{EventRecord, EventJournal};
+use sre_persistence::{CheckpointError, TickCheckpoint};
+use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
+use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
+use sre_world::{WorldEvent, WorldState};
+use thiserror::Error;
+use std::collections::{BTreeMap, BTreeSet};
+use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SimulationState {
+    config: GameplayConfig,
+    config_revision: u64,
+    pub economy: Economy,
+    pub world: WorldState,
+    pub population: PopulationState,
+}
+
+impl SimulationState {
+    pub fn new(config: GameplayConfig, config_revision: u64) -> Self {
+        Self {
+            config,
+            config_revision,
+            economy: Economy::default(),
+            world: WorldState::default(),
+            population: PopulationState::default(),
+        }
+    }
+
+    pub fn config(&self) -> &GameplayConfig { &self.config }
+    pub const fn config_revision(&self) -> u64 { self.config_revision }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum SimulationEvent {
+    EconomyTransaction(LedgerTransaction),
+    World(WorldEvent),
+    PopulationTick(Box<PopulationTickEvent>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PopulationTickEvent {
+    pub tick: SimInstant,
+    pub schedule: PopulationSchedule,
+    pub travel: Vec<TravelAdvance>,
+    pub presence: Vec<NpcPresence>,
+    pub goal_choices: Vec<(NpcId, GoalEvaluation)>,
+    pub settled_obligation_ids: Vec<u64>,
+    pub household_transaction: Option<TransactionId>,
+    pub routine_executions: Vec<RoutineExecution>,
+    pub social_trust_updates: Vec<SocialTrustState>,
+    pub action_events: Vec<ActionEvent>,
+    pub object_events: Vec<WorldObjectEvent>,
+}
+
+pub struct PopulationTickOptions<'a> {
+    pub routine_minute: Option<u16>,
+    pub routine_disruptions: &'a [RoutineDisruption],
+    pub routine_samples: Option<&'a BTreeMap<u64, u16>>,
+    pub social_interactions: &'a [SocialInteraction],
+    pub settlement_ids: &'a [u64],
+    pub settlement_transaction: Option<TransactionId>,
+    pub action_catalog: Option<&'a ActionCatalog>,
+    /// Live actor positions supplied by the engine adapter for spatial object selection.
+    pub object_positions: Option<&'a BTreeMap<NpcId, WorldPosition>>,
+    /// Host-validated interaction radius in millimetres.
+    pub object_interaction_radius_mm: u64,
+    /// Progress per elapsed simulation tick after physical arrival.
+    pub object_interaction_progress_per_tick_milli: u16,
+    /// Actual engine-reported progress for purposeful route legs.
+    pub host_travel_feedback: &'a [HostTravelFeedback],
+}
+impl<'a> PopulationTickOptions<'a> {
+    pub fn empty() -> Self {
+        Self {
+            routine_minute: None, routine_disruptions: &[], routine_samples: None,
+            social_interactions: &[], settlement_ids: &[], settlement_transaction: None,
+            action_catalog: None, object_positions: None,
+            object_interaction_radius_mm: 1_000,
+            object_interaction_progress_per_tick_milli: 250,
+            host_travel_feedback: &[],
+        }
+    }
+}
+
+pub struct SimulationRuntime {
+    runtime: AtomicTickRuntime<SimulationState, SimulationEvent>,
+}
+
+impl SimulationRuntime {
+    pub fn new(state: SimulationState, initial_tick: SimInstant) -> Self {
+        Self { runtime: AtomicTickRuntime::new(state, initial_tick) }
+    }
+
+    pub fn restore(
+        checkpoint: TickCheckpoint<SimulationState, SimulationEvent>,
+    ) -> Result<Self, SimulationRestoreError> {
+        checkpoint.validate()?;
+        let tick = checkpoint.tick();
+        let payload = checkpoint.into_payload();
+        if payload.replay_cursor.next_index() != payload.journal.records().len() {
+            return Err(SimulationRestoreError::CheckpointHasUnappliedEvents {
+                cursor: payload.replay_cursor.next_index(),
+                journal_len: payload.journal.records().len(),
+            });
+        }
+        let runtime = AtomicTickRuntime::restore(
+            payload.state,
+            payload.journal,
+            tick,
+            payload.revision,
+        )?;
+        Ok(Self { runtime })
+    }
+
+    pub fn state(&self) -> &SimulationState { self.runtime.state() }
+    pub fn tick(&self) -> SimInstant { self.runtime.tick() }
+    pub fn revision(&self) -> u64 { self.runtime.revision() }
+    pub fn journal(&self) -> &EventJournal<SimulationEvent> { self.runtime.journal() }
+
+    /// Stage any cross-system work in deterministic subsystem order. For
+    /// example: NPC intent -> travel/presence -> economy -> household/social
+    /// consequences -> world actions. The callback receives no published
+    /// mutable state, so a late failure rolls back every earlier mutation.
+    pub fn execute_tick<X, F>(
+        &mut self,
+        target_tick: SimInstant,
+        stage: F,
+    ) -> Result<TickCommit, AtomicTickError<X>>
+    where
+        F: FnOnce(
+            &mut SimulationState,
+            &mut Vec<EventRecord<SimulationEvent>>,
+        ) -> Result<(), X>,
+    {
+        self.runtime.execute_tick(target_tick, stage)
+    }
+
+    /// Executes population phases with an explicit, immutable input bundle.
+    pub fn execute_population_tick(
+        &mut self,
+        target_tick: SimInstant,
+        cadence: &LodCadence,
+        travel_budgets: &BTreeMap<NpcId, u64>,
+        closed_edges: &BTreeSet<RouteEdgeId>,
+    ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges, PopulationTickOptions::empty())
+    }
+
+    pub fn execute_population_tick_with_households(
+        &mut self,
+        target_tick: SimInstant,
+        cadence: &LodCadence,
+        travel_budgets: &BTreeMap<NpcId, u64>,
+        closed_edges: &BTreeSet<RouteEdgeId>,
+        options: PopulationTickOptions<'_>,
+    ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges, options)
+    }
+
+    /// Compatibility entry point for callers migrating from routine-driven ticks.
+    /// Routine windows are not executed automatically; they are not scheduled jobs.
+    pub fn execute_population_tick_with_routines(
+        &mut self,
+        target_tick: SimInstant,
+        cadence: &LodCadence,
+        travel_budgets: &BTreeMap<NpcId, u64>,
+        closed_edges: &BTreeSet<RouteEdgeId>,
+        options: PopulationTickOptions<'_>,
+    ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        self.execute_population_tick_internal(target_tick, cadence, travel_budgets, closed_edges, options)
+    }
+
+    fn execute_population_tick_internal(
+        &mut self,
+        target_tick: SimInstant,
+        cadence: &LodCadence,
+        travel_budgets: &BTreeMap<NpcId, u64>,
+        closed_edges: &BTreeSet<RouteEdgeId>,
+        options: PopulationTickOptions<'_>,
+    ) -> Result<(TickCommit, PopulationTickEvent), AtomicTickError<PopulationError>> {
+        if options.settlement_ids.is_empty() != options.settlement_transaction.is_none() {
+            return Err(AtomicTickError::Stage(PopulationError::InvalidSettlementBatch));
+        }
+        let tick = target_tick.ticks();
+        if tick >= (1_u64 << 63) {
+            return Err(AtomicTickError::Stage(PopulationError::TickOutOfRange));
+        }
+        let mut committed_event = None;
+        let commit = self.runtime.execute_tick(target_tick, |state, events| {
+            let schedule = state.population.schedule(target_tick, cadence)?;
+            let mut effective_travel_budgets = travel_budgets.clone();
+            let effective_closed_edges = closed_edges.clone();
+            let mut feedback_owners = BTreeSet::new();
+            for feedback in options.host_travel_feedback {
+                if !feedback_owners.insert(feedback.owner) {
+                    return Err(PopulationError::DuplicateHostTravelFeedback(feedback.owner));
+                }
+                let journey = state.population.travel.journeys()
+                    .find(|journey| journey.owner == feedback.owner && journey.id == feedback.journey_id)
+                    .ok_or(PopulationError::InvalidHostTravelFeedback(feedback.owner))?;
+                if journey.edge_index != feedback.edge_index {
+                    return Err(PopulationError::InvalidHostTravelFeedback(feedback.owner));
+                }
+                let edge = journey.edges.get(feedback.edge_index)
+                    .ok_or(PopulationError::InvalidHostTravelFeedback(feedback.owner))?;
+                let current_progress = journey.edge_progress;
+                let remaining = edge.cost_units.saturating_sub(current_progress);
+                let budget = match feedback.navigation {
+                    HostNavigationState::Moving => {
+                        if feedback.edge_progress_units < current_progress
+                            || feedback.edge_progress_units > edge.cost_units
+                        {
+                            return Err(PopulationError::InvalidHostTravelFeedback(feedback.owner));
+                        }
+                        feedback.edge_progress_units - current_progress
+                    }
+                    HostNavigationState::Arrived => {
+                        if feedback.edge_progress_units != edge.cost_units {
+                            return Err(PopulationError::InvalidHostTravelFeedback(feedback.owner));
+                        }
+                        remaining
+                    }
+                    HostNavigationState::Blocked | HostNavigationState::Cancelled | HostNavigationState::Idle => {
+                        if feedback.edge_progress_units != current_progress {
+                            return Err(PopulationError::InvalidHostTravelFeedback(feedback.owner));
+                        }
+                        0
+                    },
+                };
+                effective_travel_budgets.insert(feedback.owner, budget);
+            }
+            let (travel, presence) = state.population.advance_travel_and_presence(
+                target_tick, &effective_travel_budgets, &effective_closed_edges,
+            )?;
+            if options.object_interaction_radius_mm == 0
+                || options.object_interaction_progress_per_tick_milli == 0
+                || options.object_interaction_progress_per_tick_milli > 1_000
+            {
+                return Err(PopulationError::InvalidObjectInteractionPolicy);
+            }
+            // Host transforms are sampled from real actors and fed into this
+            // transaction. Arrival, range validation, progress and completion
+            // therefore advance only from physical feedback plus sim time.
+            for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
+                let Some(position) = options.object_positions.and_then(|positions| positions.get(owner)).copied() else {
+                    continue;
+                };
+                let radius_squared = u128::from(options.object_interaction_radius_mm)
+                    .saturating_mul(u128::from(options.object_interaction_radius_mm));
+                // Occupancy ends only when the host reports that the real
+                // actor has physically left the occupied object's radius.
+                // Missing transforms preserve occupancy; elapsed time never
+                // releases chairs or workstations.
+                let occupied_position = state.population.objects.iter().find_map(|object| {
+                    matches!(
+                        object.interaction,
+                        ObjectInteractionState::Occupied { npc, .. } if npc == *owner
+                    ).then_some(object.position)
+                });
+                if occupied_position.is_some_and(|occupied| position.distance_squared_mm(occupied) > radius_squared) {
+                    state.population.vacate_object(*owner, target_tick)?;
+                }
+                let has_reservation = state.population.objects.reservation_for(*owner).is_some();
+                let approaching = state.population.activities.active(*owner)
+                    .is_some_and(|activity| activity.status == sre_population::ActivityStatus::Approaching);
+                if has_reservation && approaching {
+                    match state.population.start_reserved_object_interaction(
+                        *owner, position, options.object_interaction_radius_mm, target_tick,
+                    ) {
+                        Ok(_) | Err(PopulationError::Object(ObjectError::NotInRange(_))) => {},
+                        Err(error) => return Err(error),
+                    }
+                }
+                let Some((progress_milli, last_progress_tick)) =
+                    state.population.objects.interaction_progress(*owner)
+                else {
+                    continue;
+                };
+                let Some(reservation) = state.population.objects.reservation_for(*owner) else {
+                    continue;
+                };
+                let Some(object) = state.population.objects.get(reservation.object) else {
+                    continue;
+                };
+                if position.distance_squared_mm(object.position) > radius_squared {
+                    state.population.interrupt_object_interaction(
+                        *owner, target_tick, "NPC left the physical interaction range",
+                    )?;
+                    continue;
+                }
+                let elapsed_ticks = target_tick.ticks().saturating_sub(last_progress_tick.ticks());
+                if elapsed_ticks == 0 {
+                    continue;
+                }
+                let increment = u64::from(options.object_interaction_progress_per_tick_milli)
+                    .saturating_mul(elapsed_ticks);
+                let next_progress = (u64::from(progress_milli).saturating_add(increment))
+                    .min(1_000) as u16;
+                state.population.advance_object_interaction(*owner, target_tick, next_progress)?;
+                if next_progress == 1_000 {
+                    state.population.complete_object_interaction(*owner, target_tick)?;
+                }
+            }
+            let mut goal_choices = Vec::new();
+            for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
+                // A completed Sit/Work interaction may leave the NPC physically
+                // occupying its object. Do not start another goal until host
+                // movement or an explicit vacate event ends that occupancy.
+                let physically_occupied = state.population.objects.iter().any(|object| matches!(
+                    object.interaction,
+                    ObjectInteractionState::Occupied { npc, .. } if npc == *owner
+                ));
+                if physically_occupied {
+                    continue;
+                }
+                // Promote only explicitly configured, initialized need pressure
+                // into ordinary goals. The threshold and category are catalog
+                // policy; no default need levels or clock-triggered jobs exist.
+                if let Some(catalog) = options.action_catalog {
+                    let needs = state.population.actions.state(*owner)
+                        .map(|action| action.needs.clone()).unwrap_or_default();
+                    for (category, binding) in catalog.need_goal_bindings() {
+                        let Some(level) = needs.get(&binding.need).copied() else { continue; };
+                        if level < binding.threshold_milli { continue; }
+                        let Some(npc) = state.population.npcs.get_mut(owner) else { continue; };
+                        let already_active = npc.goals.iter().any(|goal| {
+                            goal.category == category && goal.status == GoalStatus::Active
+                        });
+                        if already_active { continue; }
+                        let next_id = npc.goals.iter().map(|goal| goal.id.0).max().unwrap_or(0)
+                            .checked_add(1).ok_or(PopulationError::GoalIdExhausted(*owner))?;
+                        let urgency_scaled = u64::from(binding.priority_milli)
+                            .saturating_mul(u64::from(level)) / 1_000;
+                        let priority_milli = u32::try_from(urgency_scaled.max(1))
+                            .map_err(|_| PopulationError::InvalidGoalScale)?;
+                        npc.goals.add(NpcGoal {
+                            id: GoalId(next_id), owner: *owner, category: category.to_owned(),
+                            priority_milli, created_tick: target_tick, review_tick: target_tick,
+                            deadline_tick: None, progress_milli: 0, confidence_milli: 1_000,
+                            dependencies: Vec::new(), related_entities: Vec::new(),
+                            status: GoalStatus::Active,
+                        })?;
+                    }
+                }
+                let choice_and_category = if let Some(npc) = state.population.npcs.get(owner) {
+                    if let Some(choice) = npc.goals.choose(*owner, target_tick)? {
+                        let category = npc.goals.get(choice.goal_id)
+                            .ok_or(PopulationError::UnknownGoal(choice.goal_id))?.category.clone();
+                        Some((choice, category))
+                    } else { None }
+                } else { None };
+                if let Some((choice, category)) = choice_and_category {
+                    if let Some(catalog) = options.action_catalog {
+                        let object_capability = catalog.object_target_for_goal(&category);
+                        if let (Some(_), Some(positions)) = (object_capability, options.object_positions) {
+                            if let Some(position) = positions.get(owner).copied() {
+                                if state.population.activities.active(*owner).is_none() {
+                                    match state.population.identify_object_for_active_goal(*owner, choice.goal_id, position, target_tick, catalog) {
+                                        Ok(_) => {},
+                                        Err(PopulationError::Object(ObjectError::NoUsableObject(_))) => {},
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                            }
+                        } else if object_capability.is_none() {
+                            let can_plan = state.population.actions.state(*owner)
+                                .is_some_and(|action| action.active.is_none() && action.plan.is_none());
+                            if can_plan {
+                                if let Some(targets) = catalog.target_for_goal(&category) {
+                                    match state.population.plan_npc_actions(*owner, choice.goal_id, targets, target_tick, catalog, 256) {
+                                        Ok(_) => {},
+                                        Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    goal_choices.push((*owner, choice));
+                }
+            }
+            let action_events = if let Some(catalog) = options.action_catalog {
+                let action_owners = schedule.owners_due(PopulationSubsystem::Actions).iter()
+                    .filter(|owner| !state.population.objects.iter().any(|object| matches!(
+                        object.interaction,
+                        ObjectInteractionState::Occupied { npc, .. } if npc == **owner
+                    )))
+                    .copied().collect();
+                state.population.advance_npc_actions(target_tick, &action_owners, catalog)?
+            } else { Vec::new() };
+            let object_events = schedule.owners_due(PopulationSubsystem::Decisions).iter()
+                .flat_map(|owner| state.population.objects.events(*owner).filter(|event| event.tick == target_tick).cloned())
+                .collect();
+            let social_owners = schedule.owners_due(PopulationSubsystem::Social).iter().copied().collect();
+            let social_trust_updates = state.population.apply_social_interactions(target_tick, &social_owners, options.social_interactions)?;
+            // Routine definitions are intent/preferences only. They never
+            // dispatch actions or create time-triggered world outcomes.
+            let routine_executions = Vec::new();
+            let mut settled_obligation_ids = Vec::new();
+            if let Some(transaction_id) = options.settlement_transaction {
+                let outcome: ApplyOutcome = state.population.households.settle_many(
+                    &mut state.economy.ledger, options.settlement_ids, target_tick, transaction_id,
+                )?;
+                let _ = outcome;
+                settled_obligation_ids.extend_from_slice(options.settlement_ids);
+                settled_obligation_ids.sort_unstable();
+            }
+            let payload = PopulationTickEvent {
+                tick: target_tick, schedule, travel, presence, goal_choices,
+                settled_obligation_ids, household_transaction: options.settlement_transaction, routine_executions,
+                social_trust_updates, action_events, object_events,
+            };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 63) | tick),
+                order: event_order(target_tick, 30, sre_core::EntityId::new(0), 0),
+                payload: SimulationEvent::PopulationTick(Box::new(payload.clone())),
+            });
+            committed_event = Some(payload);
+            Ok::<_, PopulationError>(())
+        })?;
+        Ok((commit, committed_event.expect("successful population stage must produce its event")))
+    }
+
+    /// Builds a single persistence object containing the state, config
+    /// revision, full event journal, and replay boundary for crash-safe save.
+    pub fn checkpoint(
+        &self,
+    ) -> Result<TickCheckpoint<SimulationState, SimulationEvent>, CheckpointError> {
+        TickCheckpoint::new(
+            self.runtime.tick(),
+            self.runtime.revision(),
+            self.runtime.state().clone(),
+            self.runtime.journal().clone(),
+            self.runtime.replay_cursor(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
+pub enum SimulationRestoreError {
+    #[error(transparent)]
+    Checkpoint(#[from] CheckpointError),
+    #[error(transparent)]
+    Runtime(#[from] RuntimeRestoreError),
+    #[error("checkpoint replay cursor {cursor} does not match journal length {journal_len}")]
+    CheckpointHasUnappliedEvents { cursor: usize, journal_len: usize },
+}
+
+/// Helper to construct canonical event ordering for a subsystem's phase.
+/// The caller still owns stable source IDs and per-source sequence allocation.
+pub fn event_order(tick: SimInstant, phase: u16, source: sre_core::EntityId, sequence: u32) -> EventOrder {
+    EventOrder { tick, phase, source, sequence }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sre_core::{EntityId, EventId};
+    use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
+    use sre_world::{PetCompanion, PetMode};
+    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, NeedEffect, NeedGoalBinding, NeedKind, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn money(amount: i64) -> Money {
+        Money::new(amount, CurrencyCode::new("USD").unwrap()).unwrap()
+    }
+
+    fn funded_state() -> SimulationState {
+        let mut state = SimulationState::new(GameplayConfig::default(), 4);
+        state.economy.ledger.create_account(LedgerAccount {
+            id: AccountId(1), currency: CurrencyCode::new("USD").unwrap(),
+            debit_balance: 10_000, allow_overdraft: false,
+        }).unwrap();
+        state.economy.ledger.create_account(LedgerAccount {
+            id: AccountId(2), currency: CurrencyCode::new("USD").unwrap(),
+            debit_balance: 0, allow_overdraft: true,
+        }).unwrap();
+        state.world.pets.insert(7, PetCompanion {
+            pet_id: 7, owner_id: 9, mode: PetMode::Following,
+            hunger_permille: 900, energy_permille: 800, last_advanced_tick: 0,
+        });
+        state
+    }
+
+    #[test]
+    fn economy_and_pet_updates_commit_as_one_tick() {
+        let mut runtime = SimulationRuntime::new(funded_state(), SimInstant::ZERO);
+        let result = runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
+            let config = state.config().clone();
+            let outcome = state.economy.deposit(
+                &config, TransactionId(100), AccountId(1), AccountId(2), money(250),
+            ).map_err(|_| "deposit failed")?;
+            assert_eq!(outcome, ApplyOutcome::Applied);
+            let transaction = state.economy.ledger.transaction(TransactionId(100)).unwrap().clone();
+            events.push(EventRecord {
+                id: EventId::new(100),
+                order: event_order(SimInstant::from_ticks(1), 10, EntityId::new(1), 0),
+                payload: SimulationEvent::EconomyTransaction(transaction),
+            });
+
+            let pet_event = state.world.pets.get_mut(&7).unwrap()
+                .advance(&config, 1)
+                .map_err(|_| "pet update failed")?;
+            events.push(EventRecord {
+                id: EventId::new(101),
+                order: event_order(SimInstant::from_ticks(1), 20, EntityId::new(7), 0),
+                payload: SimulationEvent::World(WorldEvent::Sandbox(
+                    sre_world::SandboxEvent::Pet(pet_event),
+                )),
+            });
+            Ok::<_, &'static str>(())
+        }).unwrap();
+
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(1)).unwrap().debit_balance, 9_750);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(2)).unwrap().debit_balance, 250);
+        assert_eq!(runtime.state().world.pets[&7].hunger_permille, 899);
+        assert_eq!(runtime.journal().records().len(), 2);
+        assert_eq!(result.appended_events, 2);
+        assert_eq!(runtime.tick(), SimInstant::from_ticks(1));
+    }
+
+    #[test]
+    fn failure_in_late_social_or_world_stage_rolls_back_economy_and_all_events() {
+        let mut runtime = SimulationRuntime::new(funded_state(), SimInstant::ZERO);
+        let before = runtime.state().clone();
+        let result = runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
+            let config = state.config().clone();
+            state.economy.deposit(
+                &config, TransactionId(200), AccountId(1), AccountId(2), money(500),
+            ).map_err(|_| "deposit failed")?;
+            events.push(EventRecord {
+                id: EventId::new(200),
+                order: event_order(SimInstant::from_ticks(1), 10, EntityId::new(1), 0),
+                payload: SimulationEvent::EconomyTransaction(
+                    state.economy.ledger.transaction(TransactionId(200)).unwrap().clone(),
+                ),
+            });
+            let pet_event = state.world.pets.get_mut(&7).unwrap()
+                .advance(&config, 1)
+                .map_err(|_| "pet failure")?;
+            events.push(EventRecord {
+                id: EventId::new(201),
+                order: event_order(SimInstant::from_ticks(1), 20, EntityId::new(7), 0),
+                payload: SimulationEvent::World(WorldEvent::Sandbox(
+                    sre_world::SandboxEvent::Pet(pet_event),
+                )),
+            });
+            Err::<(), _>("injected downstream household failure")
+        });
+
+        assert_eq!(result, Err(AtomicTickError::Stage("injected downstream household failure")));
+        assert_eq!(runtime.state(), &before);
+        assert!(runtime.journal().records().is_empty());
+        assert_eq!(runtime.tick(), SimInstant::ZERO);
+        assert_eq!(runtime.revision(), 0);
+    }
+
+    #[test]
+    fn checkpoint_restores_economy_world_and_replay_boundary_together() {
+        let mut runtime = SimulationRuntime::new(funded_state(), SimInstant::ZERO);
+        runtime.execute_tick(SimInstant::from_ticks(1), |state, events| {
+            let config = state.config().clone();
+            state.economy.deposit(
+                &config, TransactionId(300), AccountId(1), AccountId(2), money(100),
+            ).map_err(|_| "deposit failed")?;
+            let transaction = state.economy.ledger.transaction(TransactionId(300)).unwrap().clone();
+            events.push(EventRecord {
+                id: EventId::new(300),
+                order: event_order(SimInstant::from_ticks(1), 10, EntityId::new(1), 0),
+                payload: SimulationEvent::EconomyTransaction(transaction),
+            });
+            Ok::<_, &'static str>(())
+        }).unwrap();
+
+        let checkpoint = runtime.checkpoint().unwrap();
+        let bytes = postcard::to_allocvec(&checkpoint).unwrap();
+        let decoded: TickCheckpoint<SimulationState, SimulationEvent> =
+            postcard::from_bytes(&bytes).unwrap();
+        let restored = SimulationRuntime::restore(decoded).unwrap();
+
+        assert_eq!(restored.state(), runtime.state());
+        assert_eq!(restored.tick(), runtime.tick());
+        assert_eq!(restored.revision(), runtime.revision());
+        assert_eq!(restored.journal(), runtime.journal());
+        assert_eq!(restored.journal().records()[0].id, EventId::new(300));
+    }
+
+    #[test]
+    fn population_travel_presence_and_lod_commit_atomically_and_checkpoint() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(7), NpcRecord {
+            id: NpcId(7), household: HouseholdId(3), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(7), status: PresenceStatus::AtLocation, location: LocationId(10),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.travel.start(TravelJourney {
+            id: 77, owner: NpcId(7), origin: LocationId(10), destination: LocationId(30),
+            path: vec![LocationId(10), LocationId(20), LocationId(30)],
+            edges: vec![
+                RouteEdge { id: RouteEdgeId(1), from: LocationId(10), to: LocationId(20), cost_units: 5 },
+                RouteEdge { id: RouteEdgeId(2), from: LocationId(20), to: LocationId(30), cost_units: 7 },
+            ],
+            edge_index: 0, edge_progress: 0, started_tick: SimInstant::ZERO,
+            arrived_tick: None, status: JourneyStatus::Travelling,
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (commit, event) = runtime.execute_population_tick(
+            SimInstant::from_ticks(1), &LodCadence::default(),
+            &BTreeMap::from([(NpcId(7), 8)]), &BTreeSet::new(),
+        ).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert_eq!(event.travel[0].budget_used, 8);
+        assert_eq!(event.presence[0].location, LocationId(20));
+        assert_eq!(event.presence[0].edge_progress, 3);
+        assert_eq!(runtime.journal().records().len(), 1);
+        let bytes = postcard::to_allocvec(&runtime.checkpoint().unwrap()).unwrap();
+        let restored = SimulationRuntime::restore(postcard::from_bytes(&bytes).unwrap()).unwrap();
+        assert_eq!(restored.state(), runtime.state());
+        assert_eq!(restored.journal(), runtime.journal());
+    }
+
+    #[test]
+    fn population_tick_failure_rolls_back_roster_and_travel_changes() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(7), NpcRecord {
+            id: NpcId(7), household: HouseholdId(3), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.npcs.insert(NpcId(8), NpcRecord {
+            id: NpcId(8), household: HouseholdId(4), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Standard,
+            goals: GoalBook::default(),
+        });
+        state.population.travel.start(TravelJourney {
+            id: 78, owner: NpcId(7), origin: LocationId(10), destination: LocationId(20),
+            path: vec![LocationId(10), LocationId(20)],
+            edges: vec![RouteEdge { id: RouteEdgeId(3), from: LocationId(10), to: LocationId(20), cost_units: 4 }],
+            edge_index: 0, edge_progress: 0, started_tick: SimInstant::ZERO,
+            arrived_tick: None, status: JourneyStatus::Travelling,
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let before = runtime.state().clone();
+        let result = runtime.execute_population_tick(
+            SimInstant::from_ticks(1), &LodCadence::default(),
+            &BTreeMap::from([(NpcId(7), 2)]), &BTreeSet::new(),
+        );
+        assert!(matches!(result, Err(AtomicTickError::Stage(PopulationError::MissingInitialPresence(NpcId(8))))));
+        assert_eq!(runtime.state(), &before);
+        assert!(runtime.journal().records().is_empty());
+        assert_eq!(runtime.tick(), SimInstant::ZERO);
+    }
+
+    #[test]
+    fn routine_windows_do_not_auto_dispatch_scheduled_actions() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(7), NpcRecord {
+            id: NpcId(7), household: HouseholdId(3), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(7), status: PresenceStatus::AtLocation, location: LocationId(8),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.routine_plans.add(RoutineDefinition {
+            id: 77, owner: NpcId(7), start_minute: 400, end_minute: 600,
+            activity: "commute".into(), location: Some(LocationId(8)), priority_milli: 800,
+            flexibility_minutes: 5, fallback_activity: Some("remote_work".into()),
+            fallback_location: Some(LocationId(9)),
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let disruptions = vec![RoutineDisruption {
+            id: 4, owner: NpcId(7), kind: RoutineDisruptionKind::Traffic,
+            severity_milli: 900, start_minute: 400, end_minute: 600,
+            affected_location: Some(LocationId(8)), delay_minutes: 20,
+            alternative_activity: None, alternative_location: None,
+        }];
+        let (_, event) = runtime.execute_population_tick_with_routines(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
+            &BTreeSet::new(), PopulationTickOptions {
+                routine_minute: Some(500), routine_disruptions: &disruptions,
+                routine_samples: Some(&BTreeMap::from([(77, 100)])), social_interactions: &[],
+                settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250, host_travel_feedback: &[],
+            },
+        ).unwrap();
+        assert!(event.routine_executions.is_empty());
+        let checkpoint = runtime.checkpoint().unwrap();
+        let restored = SimulationRuntime::restore(checkpoint).unwrap();
+        assert_eq!(restored.state().population.routine_executions.iter().count(), 0);
+        assert_eq!(restored.journal().records().len(), 1);
+    }
+
+    #[test]
+    fn social_trust_updates_join_the_same_population_tick_transaction() {
+        let mut state = funded_state();
+        for id in [7, 8] {
+            state.population.npcs.insert(NpcId(id), NpcRecord {
+                id: NpcId(id), household: HouseholdId(id), life_stage: LifeStage::Adult,
+                birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+                goals: GoalBook::default(),
+            });
+            state.population.presence.place(NpcPresence {
+                owner: NpcId(id), status: PresenceStatus::AtLocation, location: LocationId(8),
+                journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+            }).unwrap();
+        }
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let interaction = SocialInteraction {
+            id: 99, observer: NpcId(7), target: NpcId(8), direction: TrustDirection::Build,
+            strength_milli: 800, observed_tick: SimInstant::from_ticks(1), context: "kept_commitment".into(),
+        };
+        let (_, event) = runtime.execute_population_tick_with_routines(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
+            &BTreeSet::new(), PopulationTickOptions {
+                routine_minute: Some(700), routine_disruptions: &[],
+                routine_samples: Some(&BTreeMap::new()), social_interactions: &[interaction],
+                settlement_ids: &[], settlement_transaction: None, action_catalog: None, object_positions: None,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250, host_travel_feedback: &[],
+            },
+        ).unwrap();
+        assert_eq!(event.social_trust_updates[0].trust_milli, 900);
+        assert_eq!(runtime.state().population.social_trust.trust_at(NpcId(7), NpcId(8), SimInstant::from_ticks(1)), 900);
+    }
+
+    #[test]
+    fn household_settlement_is_part_of_the_population_tick_commit() {
+        let mut state = funded_state();
+        state.population.households.add(HouseholdObligation {
+            id: 901, household: HouseholdId(9), debtor: AccountId(1), creditor: AccountId(2),
+            amount_minor: 400, due_tick: SimInstant::from_ticks(1),
+            description: "rent".into(), status: ObligationStatus::Open, settlement: None,
+        }, &state.economy.ledger).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (_, event) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(),
+            &BTreeSet::new(), PopulationTickOptions {
+                routine_minute: None, routine_disruptions: &[], routine_samples: None,
+                social_interactions: &[], settlement_ids: &[901],
+                settlement_transaction: Some(TransactionId(901)), action_catalog: None, object_positions: None,
+                object_interaction_radius_mm: 1_000, object_interaction_progress_per_tick_milli: 250, host_travel_feedback: &[],
+            },
+        ).unwrap();
+        assert_eq!(event.settled_obligation_ids, vec![901]);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(1)).unwrap().debit_balance, 9_600);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(2)).unwrap().debit_balance, 400);
+        assert_eq!(runtime.state().population.households.get(901).unwrap().status, ObligationStatus::Settled);
+    }
+
+    #[test]
+    fn deterministic_runs_produce_identical_state_and_event_history() {
+        fn run() -> SimulationRuntime {
+            let mut runtime = SimulationRuntime::new(funded_state(), SimInstant::ZERO);
+            for tick in 1..=5 {
+                runtime.execute_tick(SimInstant::from_ticks(tick), |state, events| {
+                    let config = state.config().clone();
+                    let pet_event = state.world.pets.get_mut(&7).unwrap()
+                        .advance(&config, tick)
+                        .map_err(|_| "pet error")?;
+                    events.push(EventRecord {
+                        id: EventId::new(1_000 + tick),
+                        order: event_order(SimInstant::from_ticks(tick), 20, EntityId::new(7), 0),
+                        payload: SimulationEvent::World(WorldEvent::Sandbox(
+                            sre_world::SandboxEvent::Pet(pet_event),
+                        )),
+                    });
+                    Ok::<_, &'static str>(())
+                }).unwrap();
+            }
+            runtime
+        }
+        let left = run();
+        let right = run();
+        assert_eq!(left.state(), right.state());
+        assert_eq!(left.journal(), right.journal());
+        assert_eq!(left.tick(), right.tick());
+    }
+    #[test]
+    fn multi_tick_npc_action_is_committed_inside_the_atomic_population_tick() {
+        let mut state = funded_state();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(50), owner: NpcId(50), category: "prepare food".into(),
+            priority_milli: 500, created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO,
+            deadline_tick: None, progress_milli: 0, confidence_milli: 900,
+            dependencies: vec![], related_entities: vec![], status: GoalStatus::Active,
+        }).unwrap();
+        state.population.npcs.insert(NpcId(50), NpcRecord {
+            id: NpcId(50), household: HouseholdId(50), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(50), status: PresenceStatus::AtLocation, location: LocationId(50),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.initialize_npc_action_state(
+            NpcId(50), BTreeSet::from(["has_food".to_string()]),
+            BTreeMap::from([(ResourceId(1), 1)]),
+        ).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.register(ActionDefinition {
+            id: ActionId(50), name: "prepare a meal".into(), activity: ActivityKind::Eating,
+            duration_ticks: 2, preconditions: BTreeSet::from(["has_food".to_string()]),
+            add_effects: BTreeSet::from(["meal_ready".to_string()]), remove_effects: BTreeSet::new(),
+            resource_costs: BTreeMap::from([(ResourceId(1), 1)]), goal_progress_milli: 1_000,
+        }).unwrap();
+        catalog.bind_goal_target(
+            "prepare food",
+            BTreeSet::from(["meal_ready".to_string()]),
+        ).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let options = PopulationTickOptions { action_catalog: Some(&catalog), ..PopulationTickOptions::empty() };
+        let (_, started) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert_eq!(started.action_events[0].kind, sre_population::ActionEventKind::Started);
+        assert!(!runtime.state().population.actions.state(NpcId(50)).unwrap().facts.contains("meal_ready"));
+        let options = PopulationTickOptions { action_catalog: Some(&catalog), ..PopulationTickOptions::empty() };
+        let (_, progressed) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(2), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert_eq!(progressed.action_events[0].kind, sre_population::ActionEventKind::Progressed);
+        assert!(!runtime.state().population.actions.state(NpcId(50)).unwrap().facts.contains("meal_ready"));
+        let options = PopulationTickOptions { action_catalog: Some(&catalog), ..PopulationTickOptions::empty() };
+        let (_, completed) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(3), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert_eq!(completed.action_events[0].kind, sre_population::ActionEventKind::Completed);
+        assert!(runtime.state().population.actions.state(NpcId(50)).unwrap().facts.contains("meal_ready"));
+        assert_eq!(runtime.state().population.npcs[&NpcId(50)].goals.get(GoalId(50)).unwrap().status, GoalStatus::Completed);
+        let follow = runtime.state().population.follow_npc(NpcId(50), SimInstant::from_ticks(3), 20).unwrap();
+        assert_eq!(follow.latest_activity.unwrap().status, sre_population::ActivityStatus::Completed);
+    }
+
+
+    #[test]
+    fn population_decision_lod_selects_and_reserves_goal_object_for_following() {
+        let mut state = funded_state();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(80), owner: NpcId(80), category: "rest".into(), priority_milli: 800,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        state.population.npcs.insert(NpcId(80), NpcRecord {
+            id: NpcId(80), household: HouseholdId(80), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(80), status: PresenceStatus::AtLocation, location: LocationId(80),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(800), kind: WorldObjectKind::Chair, name: "park bench".into(),
+            location: LocationId(80), position: WorldPosition { x_mm: 2_000, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_goal_object_target("rest", InteractionCapability::Sit).unwrap();
+        catalog.bind_goal_object_target("work", InteractionCapability::Work).unwrap();
+        let positions = BTreeMap::from([(NpcId(80), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
+        let options = PopulationTickOptions {
+            action_catalog: Some(&catalog), object_positions: Some(&positions),
+            ..PopulationTickOptions::empty()
+        };
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (_, tick_event) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert!(tick_event.object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Approaching));
+        let follow = runtime.state().population.follow_npc(NpcId(80), SimInstant::from_ticks(1), 10).unwrap();
+        assert_eq!(follow.active_activity.unwrap().status, sre_population::ActivityStatus::Approaching);
+        assert_eq!(follow.recent_object_events.last().unwrap().object, WorldObjectId(800));
+    }
+
+    #[test]
+    fn occupied_chair_is_released_only_after_host_transform_leaves_its_radius() {
+        let mut state = funded_state();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(82), owner: NpcId(82), category: "rest".into(), priority_milli: 800,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        goals.add(NpcGoal {
+            id: GoalId(83), owner: NpcId(82), category: "work".into(), priority_milli: 700,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        state.population.npcs.insert(NpcId(82), NpcRecord {
+            id: NpcId(82), household: HouseholdId(82), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(82), status: PresenceStatus::AtLocation, location: LocationId(82),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(820), kind: WorldObjectKind::Chair, name: "chair".into(),
+            location: LocationId(82), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(830), kind: WorldObjectKind::Workstation, name: "workstation".into(),
+            location: LocationId(82), position: WorldPosition { x_mm: 5_000, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Work]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_goal_object_target("rest", InteractionCapability::Sit).unwrap();
+        catalog.bind_goal_object_target("work", InteractionCapability::Work).unwrap();
+        let mut positions = BTreeMap::from([(NpcId(82), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        for tick in 1..=6 {
+            let options = PopulationTickOptions {
+                action_catalog: Some(&catalog), object_positions: Some(&positions),
+                ..PopulationTickOptions::empty()
+            };
+            runtime.execute_population_tick_with_households(
+                SimInstant::from_ticks(tick), &LodCadence::default(),
+                &BTreeMap::new(), &BTreeSet::new(), options,
+            ).unwrap();
+        }
+        let occupied = runtime.state().population.follow_npc(NpcId(82), SimInstant::from_ticks(6), 20).unwrap();
+        assert_eq!(occupied.occupied_object.as_ref().map(|object| object.id), Some(WorldObjectId(820)));
+        assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_some());
+        assert_eq!(
+            runtime.state().population.npcs[&NpcId(82)].goals.get(GoalId(83)).unwrap().status,
+            GoalStatus::Active,
+            "a second goal must not begin while the NPC is still seated",
+        );
+
+        // Occupancy and its exclusive reservation are durable simulation state,
+        // not transient presentation state. A save/restore must preserve both.
+        let checkpoint = runtime.checkpoint().unwrap();
+        runtime = SimulationRuntime::restore(checkpoint).unwrap();
+        let restored = runtime.state().population.follow_npc(
+            NpcId(82), SimInstant::from_ticks(6), 20,
+        ).unwrap();
+        assert_eq!(restored.occupied_object.as_ref().map(|object| object.id), Some(WorldObjectId(820)));
+        assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_some());
+
+        // Many elapsed ticks with no transform cannot release the occupancy.
+        let no_transform = PopulationTickOptions::empty();
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(20), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), no_transform,
+        ).unwrap();
+        assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_some());
+
+        // A real actor transform outside the interaction radius is the
+        // authoritative vacate signal.
+        positions.insert(NpcId(82), WorldPosition { x_mm: 5_000, y_mm: 0, z_mm: 0 });
+        let options = PopulationTickOptions {
+            action_catalog: Some(&catalog),
+            object_positions: Some(&positions),
+            ..PopulationTickOptions::empty()
+        };
+        let (_, tick_event) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(21), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        assert!(
+            tick_event.goal_choices.iter().any(|(owner, choice)| *owner == NpcId(82) && choice.goal_id == GoalId(83)),
+            "after vacating, Decisions must select the next active goal in the same tick: {:?}",
+            tick_event.goal_choices,
+        );
+        let vacated = runtime.state().population.follow_npc(NpcId(82), SimInstant::from_ticks(21), 20).unwrap();
+        assert!(vacated.occupied_object.is_none());
+        assert!(
+            runtime.state().population.objects.reservation_for(NpcId(82))
+                .is_some_and(|reservation| reservation.object == WorldObjectId(830)),
+            "the chair reservation must be released and replaced by the workstation reservation",
+        );
+        assert!(vacated.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::ReservationReleased));
+        assert_eq!(
+            vacated.active_activity.as_ref().map(|activity| activity.status),
+            Some(sre_population::ActivityStatus::Approaching),
+            "the next declared goal may begin once host movement releases occupancy",
+        );
+        assert_eq!(
+            runtime.state().population.objects.reservation_for(NpcId(82)).unwrap().object,
+            WorldObjectId(830),
+        );
+    }
+
+    #[test]
+    fn host_route_feedback_controls_vehicle_progress_and_blocked_resume() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(93), NpcRecord {
+            id: NpcId(93), household: HouseholdId(93), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(93), status: PresenceStatus::AtLocation, location: LocationId(1),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        let journey = TravelJourney {
+            id: 930, owner: NpcId(93), origin: LocationId(1), destination: LocationId(3),
+            path: vec![LocationId(1), LocationId(2), LocationId(3)],
+            edges: vec![
+                RouteEdge { id: RouteEdgeId(931), from: LocationId(1), to: LocationId(2), cost_units: 10 },
+                RouteEdge { id: RouteEdgeId(932), from: LocationId(2), to: LocationId(3), cost_units: 10 },
+            ],
+            edge_index: 0, edge_progress: 0, started_tick: SimInstant::ZERO,
+            arrived_tick: None, status: JourneyStatus::Travelling,
+        };
+        state.population.start_purposeful_travel(
+            journey, TravelPurpose::Need("deliver a package".into()), true,
+        ).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let budgets = BTreeMap::from([(NpcId(93), 999)]);
+        let feedback = [HostTravelFeedback {
+            owner: NpcId(93), journey_id: 930, edge_index: 0,
+            edge_progress_units: 4, navigation: HostNavigationState::Moving,
+        }];
+        let options = PopulationTickOptions {
+            host_travel_feedback: &feedback,
+            ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(), &budgets, &BTreeSet::new(), options,
+        ).unwrap();
+        let current = runtime.state().population.travel.journey(930).unwrap();
+        assert_eq!(current.edge_progress, 4);
+        assert_eq!(current.edge_index, 0);
+
+        let blocked = [HostTravelFeedback {
+            owner: NpcId(93), journey_id: 930, edge_index: 0,
+            edge_progress_units: 4, navigation: HostNavigationState::Blocked,
+        }];
+        let options = PopulationTickOptions {
+            host_travel_feedback: &blocked,
+            ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(2), &LodCadence::default(), &budgets, &BTreeSet::new(), options,
+        ).unwrap();
+        assert_eq!(runtime.state().population.travel.journey(930).unwrap().status, JourneyStatus::Travelling);
+        assert_eq!(runtime.state().population.travel.journey(930).unwrap().edge_progress, 4);
+
+        let resumed = [HostTravelFeedback {
+            owner: NpcId(93), journey_id: 930, edge_index: 0,
+            edge_progress_units: 7, navigation: HostNavigationState::Moving,
+        }];
+        let options = PopulationTickOptions {
+            host_travel_feedback: &resumed,
+            ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(3), &LodCadence::default(), &budgets, &BTreeSet::new(), options,
+        ).unwrap();
+        let current = runtime.state().population.travel.journey(930).unwrap();
+        assert_eq!(current.edge_progress, 7);
+        assert_eq!(current.status, JourneyStatus::Travelling);
+    }
+
+    #[test]
+    fn host_position_drives_real_object_arrival_progress_and_inventory_outcome() {
+        let mut state = funded_state();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(81), owner: NpcId(81), category: "collect".into(), priority_milli: 900,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 1_000, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        state.population.npcs.insert(NpcId(81), NpcRecord {
+            id: NpcId(81), household: HouseholdId(81), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(81), status: PresenceStatus::AtLocation, location: LocationId(81),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(810), kind: WorldObjectKind::Item, name: "apple".into(),
+            location: LocationId(81), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Take]),
+            interaction: ObjectInteractionState::Available, quantity: Some(1),
+        }).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_goal_object_target("collect", InteractionCapability::Take).unwrap();
+        let positions = BTreeMap::from([(NpcId(81), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        for tick in 1..=6 {
+            let options = PopulationTickOptions {
+                action_catalog: Some(&catalog),
+                object_positions: Some(&positions),
+                ..PopulationTickOptions::empty()
+            };
+            runtime.execute_population_tick_with_households(
+                SimInstant::from_ticks(tick), &LodCadence::default(),
+                &BTreeMap::new(), &BTreeSet::new(), options,
+            ).unwrap();
+        }
+        assert_eq!(runtime.state().population.objects.get(WorldObjectId(810)).unwrap().quantity, Some(0));
+        let follow = runtime.state().population.follow_npc(NpcId(81), SimInstant::from_ticks(6), 20).unwrap();
+        assert_eq!(follow.inventory.get(&810), Some(&1));
+        assert!(follow.action_facts.contains("object/810/interaction/take"));
+        assert!(follow.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Completed));
+        assert_eq!(follow.latest_activity.unwrap().status, sre_population::ActivityStatus::Completed);
+    }
+    #[test]
+    fn configured_need_pressure_creates_goal_executes_action_and_is_visible_when_followed() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(501), NpcRecord {
+            id: NpcId(501), household: HouseholdId(501), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.initialize_npc_action_state(
+            NpcId(501), BTreeSet::new(), BTreeMap::new(),
+        ).unwrap();
+        state.population.initialize_npc_needs(
+            NpcId(501), BTreeMap::from([(NeedKind::Hunger, 700)]),
+        ).unwrap();
+
+        let mut catalog = ActionCatalog::default();
+        catalog.register(ActionDefinition {
+            id: ActionId(501), name: "eat prepared meal".into(),
+            activity: ActivityKind::Custom, duration_ticks: 1,
+            preconditions: BTreeSet::new(), add_effects: BTreeSet::from(["fed".into()]),
+            remove_effects: BTreeSet::new(), resource_costs: BTreeMap::new(),
+            goal_progress_milli: 1_000,
+        }).unwrap();
+        catalog.bind_goal_target("eat", BTreeSet::from(["fed".into()])).unwrap();
+        catalog.bind_need_goal("eat", NeedGoalBinding {
+            need: NeedKind::Hunger, threshold_milli: 600, priority_milli: 900,
+        }).unwrap();
+        catalog.bind_need_effects(ActionId(501), vec![
+            NeedEffect { need: NeedKind::Hunger, delta_milli: -400 },
+        ]).unwrap();
+
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let first_options = PopulationTickOptions {
+            action_catalog: Some(&catalog), ..PopulationTickOptions::empty()
+        };
+        let (_, first) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), first_options,
+        ).unwrap();
+        assert!(first.goal_choices.iter().any(|(owner, _)| *owner == NpcId(501)));
+        assert_eq!(runtime.state().population.npcs[&NpcId(501)].goals.iter().count(), 1);
+
+        let second_options = PopulationTickOptions {
+            action_catalog: Some(&catalog), ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(2), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), second_options,
+        ).unwrap();
+        let followed = runtime.state().population.follow_npc(
+            NpcId(501), SimInstant::from_ticks(2), 20,
+        ).unwrap();
+        assert_eq!(followed.needs.get(&NeedKind::Hunger), Some(&300));
+        assert!(followed.recent_action_events.iter().any(|event|
+            event.kind == sre_population::ActionEventKind::Completed
+        ));
+        assert_eq!(
+            runtime.state().population.npcs[&NpcId(501)].goals.iter().next().unwrap().status,
+            GoalStatus::Completed,
+        );
+    }
+
+
+}
