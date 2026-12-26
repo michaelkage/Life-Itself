@@ -58,6 +58,8 @@ pub struct ActionCatalog {
     #[serde(default)]
     inventory_effects: BTreeMap<ActionId, Vec<InventoryEffect>>,
     #[serde(default)]
+    need_effects: BTreeMap<ActionId, Vec<NeedEffect>>,
+    #[serde(default)]
     object_goal_targets: BTreeMap<String, crate::InteractionCapability>,
 }
 
@@ -71,6 +73,18 @@ pub struct InventoryEffect {
     pub item_id: u64,
     pub quantity: u32,
     pub kind: InventoryEffectKind,
+}
+
+/// Stable, typed NPC need dimensions. Values use a fixed 0..=1,000 scale.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub enum NeedKind { Energy, Hunger, Thirst, Hygiene, Bladder, Social, Fun, Comfort }
+
+/// A catalog-declared change to one need, applied only when its action completes.
+/// Positive values satisfy the need; negative values increase need pressure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NeedEffect {
+    pub need: NeedKind,
+    pub delta_milli: i16,
 }
 
 impl InventoryEffect {
@@ -92,6 +106,21 @@ impl ActionCatalog {
     }
     pub fn inventory_effects(&self, action: ActionId) -> &[InventoryEffect] {
         self.inventory_effects.get(&action).map(Vec::as_slice).unwrap_or(&[])
+    }
+    /// Binds explicit need consequences to an action. Empty and duplicate bindings
+    /// are rejected so an omitted binding can never imply a hidden need change.
+    pub fn bind_need_effects(&mut self, action: ActionId, effects: Vec<NeedEffect>) -> Result<(), ActionError> {
+        if !self.definitions.contains_key(&action) { return Err(ActionError::UnknownAction(action)); }
+        if effects.is_empty() || effects.iter().any(|effect| effect.delta_milli == 0)
+            || effects.iter().map(|effect| effect.need).collect::<BTreeSet<_>>().len() != effects.len() {
+            return Err(ActionError::InvalidNeedEffect);
+        }
+        if self.need_effects.contains_key(&action) { return Err(ActionError::DuplicateNeedBinding(action)); }
+        self.need_effects.insert(action, effects);
+        Ok(())
+    }
+    pub fn need_effects(&self, action: ActionId) -> &[NeedEffect] {
+        self.need_effects.get(&action).map(Vec::as_slice).unwrap_or(&[])
     }
     pub fn register(&mut self, definition: ActionDefinition) -> Result<(), ActionError> {
         definition.validate()?;
@@ -194,6 +223,8 @@ pub struct NpcActionState {
     pub resources: BTreeMap<ResourceId, u32>,
     #[serde(default)]
     pub inventory: BTreeMap<u64, u32>,
+    #[serde(default)]
+    pub needs: BTreeMap<NeedKind, u16>,
     pub plan: Option<ActionPlan>,
     pub active: Option<ActiveAction>,
     pub completed_executions: BTreeSet<u64>,
@@ -271,6 +302,16 @@ impl ActionRuntime {
         let state = self.npcs.entry(owner).or_default();
         if state.active.is_some() || state.plan.is_some() { return Err(ActionError::StateInUse(owner)); }
         state.inventory = inventory;
+        Ok(())
+    }
+
+    /// Installs measured need levels. Every declared need effect requires its
+    /// dimension to be initialized; no default need state is fabricated.
+    pub fn set_initial_needs(&mut self, owner: NpcId, needs: BTreeMap<NeedKind, u16>) -> Result<(), ActionError> {
+        if needs.values().any(|value| *value > 1_000) { return Err(ActionError::NeedOutOfRange); }
+        let state = self.npcs.entry(owner).or_default();
+        if state.active.is_some() || state.plan.is_some() { return Err(ActionError::StateInUse(owner)); }
+        state.needs = needs;
         Ok(())
     }
 
@@ -419,6 +460,13 @@ impl ActionRuntime {
             if next == 0 { state.inventory.remove(&effect.item_id); }
             else { state.inventory.insert(effect.item_id, next); }
         }
+        for effect in catalog.need_effects(active.action_id) {
+            let current = state.needs.get(&effect.need).copied()
+                .ok_or(ActionError::NeedNotInitialized(effect.need))?;
+            let next = i32::from(current) + i32::from(effect.delta_milli);
+            if !(0..=1_000).contains(&next) { return Err(ActionError::NeedOutOfRange); }
+            state.needs.insert(effect.need, next as u16);
+        }
         state.active = None;
         state.completed_executions.insert(active.execution_id);
         let plan_finished = if let Some(plan) = state.plan.as_mut() {
@@ -464,6 +512,10 @@ pub enum ActionError {
     #[error("action {0:?} already has inventory effects bound")] DuplicateInventoryBinding(ActionId),
     #[error("inventory item {0} quantity would become negative")] InventoryUnderflow(u64),
     #[error("inventory item {0} quantity overflowed")] InventoryOverflow(u64),
+    #[error("need effect is invalid")] InvalidNeedEffect,
+    #[error("action {0:?} already has need effects bound")] DuplicateNeedBinding(ActionId),
+    #[error("need level is outside the fixed 0..=1,000 range")] NeedOutOfRange,
+    #[error("need {0:?} has no initialized state")] NeedNotInitialized(NeedKind),
     #[error("world-object completion identity is invalid")] InvalidObjectCompletion,
     #[error("goal category {0} already has an action target binding")] DuplicateGoalBinding(String),
     #[error("NPC {0:?} action state is in use")] StateInUse(NpcId),
@@ -556,6 +608,46 @@ mod tests {
         runtime.start_next(NpcId(1), SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
         runtime.advance(NpcId(1), SimInstant::from_ticks(3), &catalog, &mut activities, &mut goals).unwrap();
         assert_eq!(runtime.state(NpcId(1)).unwrap().inventory, BTreeMap::from([(10, 1), (20, 1)]));
+    }
+
+    #[test]
+    fn catalog_declared_need_effect_is_applied_only_on_action_completion() {
+        let mut catalog = catalog();
+        catalog.bind_need_effects(ActionId(1), vec![
+            NeedEffect { need: NeedKind::Energy, delta_milli: 250 },
+            NeedEffect { need: NeedKind::Hunger, delta_milli: -100 },
+        ]).unwrap();
+        let mut runtime = ActionRuntime::default();
+        runtime.set_initial_state(NpcId(1), BTreeSet::from(["has_food".into()]), BTreeMap::from([(ResourceId(1), 1)])).unwrap();
+        runtime.set_initial_needs(NpcId(1), BTreeMap::from([
+            (NeedKind::Energy, 300), (NeedKind::Hunger, 400),
+        ])).unwrap();
+        runtime.plan(NpcId(1), GoalId(1), &BTreeSet::from(["meal_ready".into()]), SimInstant::ZERO, &catalog, 32).unwrap();
+        let mut activities = NpcActivityLedger::default();
+        let mut goals = goals();
+        runtime.start_next(NpcId(1), SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
+        runtime.advance(NpcId(1), SimInstant::from_ticks(2), &catalog, &mut activities, &mut goals).unwrap();
+        assert_eq!(runtime.state(NpcId(1)).unwrap().needs[&NeedKind::Energy], 300);
+        runtime.advance(NpcId(1), SimInstant::from_ticks(3), &catalog, &mut activities, &mut goals).unwrap();
+        assert_eq!(runtime.state(NpcId(1)).unwrap().needs[&NeedKind::Energy], 550);
+        assert_eq!(runtime.state(NpcId(1)).unwrap().needs[&NeedKind::Hunger], 300);
+    }
+
+    #[test]
+    fn need_effect_requires_initialized_need_and_rejects_saturation_overflow() {
+        let mut catalog = catalog();
+        catalog.bind_need_effects(ActionId(1), vec![
+            NeedEffect { need: NeedKind::Energy, delta_milli: 100 },
+        ]).unwrap();
+        let mut runtime = ActionRuntime::default();
+        runtime.set_initial_state(NpcId(1), BTreeSet::from(["has_food".into()]), BTreeMap::from([(ResourceId(1), 1)])).unwrap();
+        runtime.set_initial_needs(NpcId(1), BTreeMap::from([(NeedKind::Energy, 950)])).unwrap();
+        runtime.plan(NpcId(1), GoalId(1), &BTreeSet::from(["meal_ready".into()]), SimInstant::ZERO, &catalog, 32).unwrap();
+        let mut activities = NpcActivityLedger::default();
+        let mut goals = goals();
+        runtime.start_next(NpcId(1), SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
+        let error = runtime.advance(NpcId(1), SimInstant::from_ticks(3), &catalog, &mut activities, &mut goals).unwrap_err();
+        assert_eq!(error, ActionError::NeedOutOfRange);
     }
 
     #[test]
