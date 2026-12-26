@@ -103,6 +103,14 @@ pub fn dispatch_object_approach<A: NpcMovementAdapter>(
 ) -> Result<bool, A::Error> {
     let Some(reservation) = population.objects.reservation_for(owner) else { return Ok(false); };
     let Some(object) = population.objects.get(reservation.object) else { return Ok(false); };
+    if !matches!(
+        object.interaction,
+        crate::ObjectInteractionState::Reserved { npc, reservation_id, .. }
+            | crate::ObjectInteractionState::Approaching { npc, reservation_id, .. }
+            if npc == owner && reservation_id == reservation.id
+    ) {
+        return Ok(false);
+    }
     adapter.request_object_approach(ObjectApproachRequest {
         command_id: reservation.id, owner, object: reservation.object,
         destination: object.position, interaction_radius_mm,
