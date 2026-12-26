@@ -61,6 +61,8 @@ pub struct ActionCatalog {
     need_effects: BTreeMap<ActionId, Vec<NeedEffect>>,
     #[serde(default)]
     object_goal_targets: BTreeMap<String, crate::InteractionCapability>,
+    #[serde(default)]
+    need_goal_bindings: BTreeMap<String, NeedGoalBinding>,
 }
 
 
@@ -85,6 +87,15 @@ pub enum NeedKind { Energy, Hunger, Thirst, Hygiene, Bladder, Social, Fun, Comfo
 pub struct NeedEffect {
     pub need: NeedKind,
     pub delta_milli: i16,
+}
+
+/// Explicit policy for promoting a measured need into an autonomous goal.
+/// The threshold is a pressure level: a goal becomes eligible at or above it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NeedGoalBinding {
+    pub need: NeedKind,
+    pub threshold_milli: u16,
+    pub priority_milli: u32,
 }
 
 impl InventoryEffect {
@@ -163,6 +174,20 @@ impl ActionCatalog {
     }
     pub fn object_target_for_goal(&self, category: &str) -> Option<crate::InteractionCapability> {
         self.object_goal_targets.get(category).copied()
+    }
+    /// Binds a semantic goal category to a measured need threshold. Goal
+    /// creation is performed by the simulation decision stage, never by time.
+    pub fn bind_need_goal(&mut self, category: impl Into<String>, binding: NeedGoalBinding) -> Result<(), ActionError> {
+        let category = category.into();
+        if category.trim().is_empty() || binding.threshold_milli == 0 || binding.threshold_milli > 1_000 || binding.priority_milli == 0 {
+            return Err(ActionError::InvalidNeedGoalBinding);
+        }
+        if self.need_goal_bindings.contains_key(&category) { return Err(ActionError::DuplicateNeedGoalBinding(category)); }
+        self.need_goal_bindings.insert(category, binding);
+        Ok(())
+    }
+    pub fn need_goal_bindings(&self) -> impl Iterator<Item = (&str, &NeedGoalBinding)> {
+        self.need_goal_bindings.iter().map(|(category, binding)| (category.as_str(), binding))
     }
     pub fn get(&self, id: ActionId) -> Option<&ActionDefinition> { self.definitions.get(&id) }
     pub fn iter(&self) -> impl Iterator<Item = &ActionDefinition> { self.definitions.values() }
@@ -534,6 +559,8 @@ pub enum ActionError {
     #[error("action {0:?} already has need effects bound")] DuplicateNeedBinding(ActionId),
     #[error("need level is outside the fixed 0..=1,000 range")] NeedOutOfRange,
     #[error("need {0:?} has no initialized state")] NeedNotInitialized(NeedKind),
+    #[error("need-goal binding is invalid")] InvalidNeedGoalBinding,
+    #[error("need-goal category {0} is already bound")] DuplicateNeedGoalBinding(String),
     #[error("world-object completion identity is invalid")] InvalidObjectCompletion,
     #[error("goal category {0} already has an action target binding")] DuplicateGoalBinding(String),
     #[error("NPC {0:?} action state is in use")] StateInUse(NpcId),
