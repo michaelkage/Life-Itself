@@ -1054,6 +1054,7 @@ pub enum PopulationError {
     #[error("goal {0:?} depends on itself")] SelfDependentGoal(GoalId),
     #[error("goal {0:?} has duplicate dependencies")] DuplicateGoalDependency(GoalId),
     #[error("goal {0:?} already exists")] DuplicateGoal(GoalId),
+    #[error("goal identifier space exhausted for NPC {0:?}")] GoalIdExhausted(NpcId),
     #[error("unknown goal {0:?}")] UnknownGoal(GoalId),
     #[error("goal {goal:?} references unknown prerequisite {dependency:?}")] UnknownGoalDependency { goal: GoalId, dependency: GoalId },
     #[error("goal dependency cycle involving {0:?}")] GoalDependencyCycle(GoalId),
