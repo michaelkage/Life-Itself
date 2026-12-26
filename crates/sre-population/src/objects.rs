@@ -286,8 +286,9 @@ impl WorldObjectLedger {
         self.emit(npc, id, tick, ObjectEventKind::Progressed, capability, format!("{:?} interaction at {}% complete", capability, progress_milli / 10), position, progress_milli)
     }
 
-    /// Completes the interaction exactly once and releases the exclusive
-    /// reservation. Taking an item decrements its world stock atomically.
+    /// Completes the interaction exactly once. Sit/Work transitions to a
+    /// persistent occupied session; transient capabilities release normally.
+    /// Taking an item decrements its world stock atomically.
     pub fn complete_interaction(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
         let mut staged = self.clone();
         let result = staged.complete_interaction_inner(npc, tick)?;
@@ -373,6 +374,14 @@ impl WorldObjectLedger {
         let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
         let position = {
             let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+            match &object.interaction {
+                ObjectInteractionState::Reserved { npc: owner, reservation_id, .. }
+                | ObjectInteractionState::Approaching { npc: owner, reservation_id, .. }
+                | ObjectInteractionState::InProgress { npc: owner, reservation_id, .. }
+                    if *owner == npc && *reservation_id == reservation.id => {}
+                ObjectInteractionState::Occupied { .. } => return Err(ObjectError::NotOccupied(npc)),
+                _ => return Err(ObjectError::ReservationLost(reservation.object)),
+            }
             object.interaction = ObjectInteractionState::Available;
             object.position
         };
