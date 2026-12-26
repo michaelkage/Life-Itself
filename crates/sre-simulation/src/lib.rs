@@ -949,10 +949,15 @@ mod tests {
         let options = PopulationTickOptions {
             object_positions: Some(&positions), ..PopulationTickOptions::empty()
         };
-        runtime.execute_population_tick_with_households(
+        let (_, tick_event) = runtime.execute_population_tick_with_households(
             SimInstant::from_ticks(21), &LodCadence::default(),
             &BTreeMap::new(), &BTreeSet::new(), options,
         ).unwrap();
+        assert!(
+            tick_event.goal_choices.iter().any(|(owner, choice)| *owner == NpcId(82) && choice.goal_id == GoalId(83)),
+            "after vacating, Decisions must select the next active goal in the same tick: {:?}",
+            tick_event.goal_choices,
+        );
         let vacated = runtime.state().population.follow_npc(NpcId(82), SimInstant::from_ticks(21), 20).unwrap();
         assert!(vacated.occupied_object.is_none());
         assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_none());
