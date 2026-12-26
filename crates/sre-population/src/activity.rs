@@ -214,6 +214,7 @@ impl NpcActivityLedger {
             recent_object_events: Vec::new(),
             occupied_object: None,
             inventory: BTreeMap::new(),
+            needs: BTreeMap::new(),
             action_facts: BTreeSet::new(),
             recent_action_events: Vec::new(),
         }
@@ -243,6 +244,8 @@ pub struct NpcFollowSnapshot {
     pub occupied_object: Option<crate::WorldObject>,
     /// Concrete consequences visible to the observer, not just symbolic activity labels.
     pub inventory: BTreeMap<u64, u32>,
+    /// Current typed need levels on the fixed 0..=1,000 scale.
+    pub needs: BTreeMap<crate::NeedKind, u16>,
     pub action_facts: BTreeSet<String>,
     pub recent_action_events: Vec<crate::ActionEvent>,
 }
