@@ -196,3 +196,12 @@ Object lifecycle evidence is bound to the exact reservation that caused it. Comp
 Terminal evidence also preserves the capability that was actually reserved. For example, a workstation becoming unavailable while reserved for `Work` is recorded as a `Work` interruption, not as a generic inspection. Consumers can use the event's capability and reservation identity without reconstructing intent from the object's current state (which may already have been reset).
 
 Regression coverage exercises completion, interruption, and availability-loss evidence, including exact reservation identity and the reserved capability. These events remain part of the same staged object-ledger mutation: if evidence cannot be emitted, the availability transition is rolled back.
+
+
+## Persistent chair and workstation occupancy
+
+A completed `Sit` or `Work` interaction transitions the object to an exclusive `Occupied` state and retains its reservation. Completion ends the multi-tick interaction activity; it does not imply that the NPC has stood up or left the workstation. Other NPCs cannot reserve that object while occupied.
+
+Occupancy has no wall-clock expiry and is not cleared by LOD cadence. The owning NPC must explicitly vacate through the population API, or an authoritative availability change (for example, a workstation closing) ends the session and emits reservation-scoped terminal evidence. Follow snapshots expose the currently occupied object independently of the completed activity, so observers can distinguish "finished an interaction" from "no longer using the object".
+
+Host approach dispatch is limited to Reserved/Approaching states. Once the NPC arrives, starts interacting, or becomes the occupant, repeated post-commit dispatch cannot accidentally restart pathfinding toward the same object.
