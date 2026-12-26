@@ -947,7 +947,9 @@ mod tests {
         // authoritative vacate signal.
         positions.insert(NpcId(82), WorldPosition { x_mm: 5_000, y_mm: 0, z_mm: 0 });
         let options = PopulationTickOptions {
-            object_positions: Some(&positions), ..PopulationTickOptions::empty()
+            action_catalog: Some(&catalog),
+            object_positions: Some(&positions),
+            ..PopulationTickOptions::empty()
         };
         let (_, tick_event) = runtime.execute_population_tick_with_households(
             SimInstant::from_ticks(21), &LodCadence::default(),
