@@ -720,6 +720,15 @@ impl PopulationState {
         Ok(())
     }
 
+    /// Installs the explicitly tracked need dimensions for an NPC.
+    pub fn initialize_npc_needs(
+        &mut self, owner: NpcId, needs: BTreeMap<NeedKind, u16>,
+    ) -> Result<(), PopulationError> {
+        if !self.roster().contains(&owner) { return Err(PopulationError::RosterMismatch); }
+        self.actions.set_initial_needs(owner, needs)?;
+        Ok(())
+    }
+
     /// Plans toward a concrete desired world state for an active NPC goal.
     /// Planning is deterministic and explicitly bounded by expansion_limit.
     pub fn plan_npc_actions(
