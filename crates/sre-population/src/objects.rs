@@ -58,6 +58,9 @@ pub enum ObjectInteractionState {
     Reserved { npc: NpcId, reservation_id: u64, since: SimInstant },
     Approaching { npc: NpcId, reservation_id: u64, since: SimInstant },
     InProgress { npc: NpcId, reservation_id: u64, started: SimInstant, last_progress_tick: SimInstant, progress_milli: u16 },
+    /// A completed Sit/Work interaction keeps exclusive ownership until the
+    /// NPC explicitly vacates or the object becomes unavailable.
+    Occupied { npc: NpcId, reservation_id: u64, since: SimInstant, capability: InteractionCapability },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -308,12 +311,51 @@ impl WorldObjectLedger {
                     if *quantity == 0 { object.availability = ObjectAvailability::Unavailable; }
                 }
             }
-            object.interaction = ObjectInteractionState::Available;
+            if matches!(reservation.capability, InteractionCapability::Sit | InteractionCapability::Work) {
+                object.interaction = ObjectInteractionState::Occupied {
+                    npc, reservation_id: reservation.id, since: tick,
+                    capability: reservation.capability,
+                };
+            } else {
+                object.interaction = ObjectInteractionState::Available;
+            }
             (object.id, object.name.clone(), object.position)
         };
         let event = self.emit(
             npc, id, tick, ObjectEventKind::Completed, reservation.capability,
             format!("completed {:?} interaction with {name}", reservation.capability), position, 1_000,
+        )?;
+        if !matches!(reservation.capability, InteractionCapability::Sit | InteractionCapability::Work) {
+            self.reservations.remove(&reservation.id);
+        }
+        Ok(event)
+    }
+
+    /// Releases a completed seated/workstation session. Occupancy is never
+    /// time-expired; the owning NPC or an authoritative availability change
+    /// must explicitly end it.
+    pub fn vacate(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
+        let mut staged = self.clone();
+        let event = staged.vacate_inner(npc, tick)?;
+        *self = staged;
+        Ok(event)
+    }
+
+    fn vacate_inner(&mut self, npc: NpcId, tick: SimInstant) -> Result<WorldObjectEvent, ObjectError> {
+        let reservation = self.reservation_for(npc).cloned().ok_or(ObjectError::NoReservation(npc))?;
+        let position = {
+            let object = self.objects.get_mut(&reservation.object).ok_or(ObjectError::UnknownObject(reservation.object))?;
+            match &object.interaction {
+                ObjectInteractionState::Occupied { npc: owner, reservation_id, .. }
+                    if *owner == npc && *reservation_id == reservation.id => {}
+                _ => return Err(ObjectError::NotOccupied(npc)),
+            }
+            object.interaction = ObjectInteractionState::Available;
+            object.position
+        };
+        let event = self.emit(
+            npc, reservation.object, tick, ObjectEventKind::ReservationReleased,
+            reservation.capability, "NPC vacated occupied object".into(), position, 1_000,
         )?;
         self.reservations.remove(&reservation.id);
         Ok(event)
@@ -357,7 +399,8 @@ impl WorldObjectLedger {
                 match &object.interaction {
                     ObjectInteractionState::Reserved { npc, reservation_id, .. }
                     | ObjectInteractionState::Approaching { npc, reservation_id, .. }
-                    | ObjectInteractionState::InProgress { npc, reservation_id, .. } => {
+                    | ObjectInteractionState::InProgress { npc, reservation_id, .. }
+                    | ObjectInteractionState::Occupied { npc, reservation_id, .. } => {
                         let pending = (*npc, *reservation_id, object.name.clone(), object.position);
                         object.interaction = ObjectInteractionState::Available;
                         Some(pending)
@@ -413,6 +456,7 @@ pub enum ObjectError {
     #[error("object {0:?} is no longer usable")] NoLongerUsable(WorldObjectId),
     #[error("interaction for NPC {0:?} is not active")] InteractionNotActive(NpcId),
     #[error("interaction for NPC {0:?} has not reached completion")] InteractionNotComplete(NpcId),
+    #[error("NPC {0:?} does not own an occupied object")] NotOccupied(NpcId),
     #[error("interaction progress is invalid or did not advance")] InvalidProgress,
     #[error("object {0:?} has no remaining stock")] ObjectOutOfStock(WorldObjectId),
     #[error("object reservation ID space exhausted")] ReservationIdExhausted,
@@ -533,6 +577,65 @@ mod tests {
             .find(|event| event.kind == ObjectEventKind::BecameUnavailable).unwrap();
         assert_eq!(event.reservation_id, reservation.id);
         assert_eq!(event.capability, InteractionCapability::Work);
+    }
+
+    #[test]
+    fn completed_sitting_keeps_chair_exclusive_until_explicit_vacate() {
+        let mut ledger = WorldObjectLedger::default();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        let mut chair = object(21, 0, None);
+        chair.kind = WorldObjectKind::Chair;
+        chair.capabilities = BTreeSet::from([InteractionCapability::Sit]);
+        ledger.register(chair).unwrap();
+        let reservation = ledger.reserve_nearest(
+            NpcId(1), origin, InteractionCapability::Sit, SimInstant::ZERO,
+        ).unwrap();
+        ledger.begin_approach(NpcId(1), SimInstant::ZERO).unwrap();
+        ledger.arrive_and_start(NpcId(1), origin, 100, SimInstant::from_ticks(1)).unwrap();
+        ledger.advance_interaction(NpcId(1), SimInstant::from_ticks(2), 1_000).unwrap();
+        let completed = ledger.complete_interaction(NpcId(1), SimInstant::from_ticks(3)).unwrap();
+        assert_eq!(completed.reservation_id, reservation.id);
+        assert!(matches!(
+            ledger.get(WorldObjectId(21)).unwrap().interaction,
+            ObjectInteractionState::Occupied { npc: NpcId(1), reservation_id, capability: InteractionCapability::Sit, .. }
+                if reservation_id == reservation.id
+        ));
+        assert_eq!(ledger.reservation_for(NpcId(1)).unwrap().id, reservation.id);
+        assert!(matches!(
+            ledger.reserve_nearest(NpcId(2), origin, InteractionCapability::Sit, SimInstant::from_ticks(4)),
+            Err(ObjectError::NoUsableObject(InteractionCapability::Sit))
+        ));
+        let vacated = ledger.vacate(NpcId(1), SimInstant::from_ticks(5)).unwrap();
+        assert_eq!(vacated.kind, ObjectEventKind::ReservationReleased);
+        assert_eq!(vacated.reservation_id, reservation.id);
+        assert!(ledger.reservation_for(NpcId(1)).is_none());
+        assert!(matches!(ledger.get(WorldObjectId(21)).unwrap().interaction, ObjectInteractionState::Available));
+        assert!(ledger.reserve_nearest(
+            NpcId(2), origin, InteractionCapability::Sit, SimInstant::from_ticks(6),
+        ).is_ok());
+    }
+
+    #[test]
+    fn workstation_occupancy_ends_when_workstation_becomes_unavailable() {
+        let mut ledger = WorldObjectLedger::default();
+        let origin = WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 };
+        let mut desk = object(22, 0, None);
+        desk.kind = WorldObjectKind::Workstation;
+        desk.capabilities = BTreeSet::from([InteractionCapability::Work]);
+        ledger.register(desk).unwrap();
+        let reservation = ledger.reserve_nearest(
+            NpcId(3), origin, InteractionCapability::Work, SimInstant::ZERO,
+        ).unwrap();
+        ledger.begin_approach(NpcId(3), SimInstant::ZERO).unwrap();
+        ledger.arrive_and_start(NpcId(3), origin, 100, SimInstant::from_ticks(1)).unwrap();
+        ledger.advance_interaction(NpcId(3), SimInstant::from_ticks(2), 1_000).unwrap();
+        ledger.complete_interaction(NpcId(3), SimInstant::from_ticks(3)).unwrap();
+        ledger.set_availability(WorldObjectId(22), ObjectAvailability::Closed, SimInstant::from_ticks(4)).unwrap();
+        assert!(ledger.reservation_for(NpcId(3)).is_none());
+        let event = ledger.events(NpcId(3)).find(|event| event.kind == ObjectEventKind::BecameUnavailable).unwrap();
+        assert_eq!(event.reservation_id, reservation.id);
+        assert_eq!(event.capability, InteractionCapability::Work);
+        assert!(matches!(ledger.get(WorldObjectId(22)).unwrap().interaction, ObjectInteractionState::Available));
     }
 
     #[test]
