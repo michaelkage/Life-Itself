@@ -256,6 +256,21 @@ impl SimulationRuntime {
                 let Some(position) = options.object_positions.and_then(|positions| positions.get(owner)).copied() else {
                     continue;
                 };
+                let radius_squared = u128::from(options.object_interaction_radius_mm)
+                    .saturating_mul(u128::from(options.object_interaction_radius_mm));
+                // Occupancy ends only when the host reports that the real
+                // actor has physically left the occupied object's radius.
+                // Missing transforms preserve occupancy; elapsed time never
+                // releases chairs or workstations.
+                let occupied_position = state.population.objects.iter().find_map(|object| {
+                    matches!(
+                        object.interaction,
+                        ObjectInteractionState::Occupied { npc, .. } if npc == *owner
+                    ).then_some(object.position)
+                });
+                if occupied_position.is_some_and(|occupied| position.distance_squared_mm(occupied) > radius_squared) {
+                    state.population.vacate_object(*owner, target_tick)?;
+                }
                 let has_reservation = state.population.objects.reservation_for(*owner).is_some();
                 let approaching = state.population.activities.active(*owner)
                     .is_some_and(|activity| activity.status == sre_population::ActivityStatus::Approaching);
@@ -278,8 +293,6 @@ impl SimulationRuntime {
                 let Some(object) = state.population.objects.get(reservation.object) else {
                     continue;
                 };
-                let radius_squared = u128::from(options.object_interaction_radius_mm)
-                    .saturating_mul(u128::from(options.object_interaction_radius_mm));
                 if position.distance_squared_mm(object.position) > radius_squared {
                     state.population.interrupt_object_interaction(
                         *owner, target_tick, "NPC left the physical interaction range",
@@ -832,6 +845,73 @@ mod tests {
         let follow = runtime.state().population.follow_npc(NpcId(80), SimInstant::from_ticks(1), 10).unwrap();
         assert_eq!(follow.active_activity.unwrap().status, sre_population::ActivityStatus::Approaching);
         assert_eq!(follow.recent_object_events.last().unwrap().object, WorldObjectId(800));
+    }
+
+    #[test]
+    fn occupied_chair_is_released_only_after_host_transform_leaves_its_radius() {
+        let mut state = funded_state();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(82), owner: NpcId(82), category: "rest".into(), priority_milli: 800,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
+        state.population.npcs.insert(NpcId(82), NpcRecord {
+            id: NpcId(82), household: HouseholdId(82), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(82), status: PresenceStatus::AtLocation, location: LocationId(82),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(820), kind: WorldObjectKind::Chair, name: "chair".into(),
+            location: LocationId(82), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_goal_object_target("rest", InteractionCapability::Sit).unwrap();
+        let mut positions = BTreeMap::from([(NpcId(82), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        for tick in 1..=6 {
+            let options = PopulationTickOptions {
+                action_catalog: Some(&catalog), object_positions: Some(&positions),
+                ..PopulationTickOptions::empty()
+            };
+            runtime.execute_population_tick_with_households(
+                SimInstant::from_ticks(tick), &LodCadence::default(),
+                &BTreeMap::new(), &BTreeSet::new(), options,
+            ).unwrap();
+        }
+        let occupied = runtime.state().population.follow_npc(NpcId(82), SimInstant::from_ticks(6), 20).unwrap();
+        assert_eq!(occupied.occupied_object.as_ref().map(|object| object.id), Some(WorldObjectId(820)));
+        assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_some());
+
+        // Many elapsed ticks with no transform cannot release the occupancy.
+        let no_transform = PopulationTickOptions::empty();
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(20), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), no_transform,
+        ).unwrap();
+        assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_some());
+
+        // A real actor transform outside the interaction radius is the
+        // authoritative vacate signal.
+        positions.insert(NpcId(82), WorldPosition { x_mm: 5_000, y_mm: 0, z_mm: 0 });
+        let options = PopulationTickOptions {
+            object_positions: Some(&positions), ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(21), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        let vacated = runtime.state().population.follow_npc(NpcId(82), SimInstant::from_ticks(21), 20).unwrap();
+        assert!(vacated.occupied_object.is_none());
+        assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_none());
+        assert!(vacated.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::ReservationReleased));
     }
 
     #[test]
