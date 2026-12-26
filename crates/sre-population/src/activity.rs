@@ -212,6 +212,7 @@ impl NpcActivityLedger {
             presence: None,
             journey: None,
             recent_object_events: Vec::new(),
+            occupied_object: None,
             inventory: BTreeMap::new(),
             action_facts: BTreeSet::new(),
             recent_action_events: Vec::new(),
@@ -238,6 +239,8 @@ pub struct NpcFollowSnapshot {
     pub journey: Option<crate::TravelJourney>,
     /// Real object discovery, reservation, approach and interaction outcomes.
     pub recent_object_events: Vec<crate::WorldObjectEvent>,
+    /// Current exclusive chair/workstation session, even after its action completes.
+    pub occupied_object: Option<crate::WorldObject>,
     /// Concrete consequences visible to the observer, not just symbolic activity labels.
     pub inventory: BTreeMap<u64, u32>,
     pub action_facts: BTreeSet<String>,
