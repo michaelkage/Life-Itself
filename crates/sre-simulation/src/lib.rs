@@ -469,7 +469,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
+    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, NeedEffect, NeedGoalBinding, NeedKind, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -1127,5 +1127,67 @@ mod tests {
         assert!(follow.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Completed));
         assert_eq!(follow.latest_activity.unwrap().status, sre_population::ActivityStatus::Completed);
     }
+    #[test]
+    fn configured_need_pressure_creates_goal_executes_action_and_is_visible_when_followed() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(501), NpcRecord {
+            id: NpcId(501), household: HouseholdId(501), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.initialize_npc_action_state(
+            NpcId(501), BTreeSet::new(), BTreeMap::new(),
+        ).unwrap();
+        state.population.initialize_npc_needs(
+            NpcId(501), BTreeMap::from([(NeedKind::Hunger, 700)]),
+        ).unwrap();
+
+        let mut catalog = ActionCatalog::default();
+        catalog.register(ActionDefinition {
+            id: ActionId(501), name: "eat prepared meal".into(),
+            activity: ActivityKind::Custom, duration_ticks: 1,
+            preconditions: BTreeSet::new(), add_effects: BTreeSet::from(["fed".into()]),
+            remove_effects: BTreeSet::new(), resource_costs: BTreeMap::new(),
+            goal_progress_milli: 1_000,
+        }).unwrap();
+        catalog.bind_goal_target("eat", BTreeSet::from(["fed".into()])).unwrap();
+        catalog.bind_need_goal("eat", NeedGoalBinding {
+            need: NeedKind::Hunger, threshold_milli: 600, priority_milli: 900,
+        }).unwrap();
+        catalog.bind_need_effects(ActionId(501), vec![
+            NeedEffect { need: NeedKind::Hunger, delta_milli: -400 },
+        ]).unwrap();
+
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let first_options = PopulationTickOptions {
+            action_catalog: Some(&catalog), ..PopulationTickOptions::empty()
+        };
+        let (_, first) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), first_options,
+        ).unwrap();
+        assert!(first.goal_choices.iter().any(|(owner, _)| *owner == NpcId(501)));
+        assert_eq!(runtime.state().population.npcs[&NpcId(501)].goals.iter().count(), 1);
+
+        let second_options = PopulationTickOptions {
+            action_catalog: Some(&catalog), ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(2), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), second_options,
+        ).unwrap();
+        let followed = runtime.state().population.follow_npc(
+            NpcId(501), SimInstant::from_ticks(2), 20,
+        ).unwrap();
+        assert_eq!(followed.needs.get(&NeedKind::Hunger), Some(&300));
+        assert!(followed.recent_action_events.iter().any(|event|
+            event.kind == sre_population::ActionEventKind::Completed
+        ));
+        assert_eq!(
+            runtime.state().population.npcs[&NpcId(501)].goals.iter().next().unwrap().status,
+            GoalStatus::Completed,
+        );
+    }
+
 
 }
