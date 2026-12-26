@@ -903,6 +903,7 @@ mod tests {
         }).unwrap();
         let mut catalog = ActionCatalog::default();
         catalog.bind_goal_object_target("rest", InteractionCapability::Sit).unwrap();
+        catalog.bind_goal_object_target("work", InteractionCapability::Work).unwrap();
         let mut positions = BTreeMap::from([(NpcId(82), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
         for tick in 1..=6 {
