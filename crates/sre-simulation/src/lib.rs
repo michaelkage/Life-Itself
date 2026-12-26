@@ -847,6 +847,7 @@ mod tests {
         }).unwrap();
         let mut catalog = ActionCatalog::default();
         catalog.bind_goal_object_target("rest", InteractionCapability::Sit).unwrap();
+        catalog.bind_goal_object_target("work", InteractionCapability::Work).unwrap();
         let positions = BTreeMap::from([(NpcId(80), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
         let options = PopulationTickOptions {
             action_catalog: Some(&catalog), object_positions: Some(&positions),
@@ -872,6 +873,12 @@ mod tests {
             progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
             status: GoalStatus::Active,
         }).unwrap();
+        goals.add(NpcGoal {
+            id: GoalId(83), owner: NpcId(82), category: "work".into(), priority_milli: 700,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
+            progress_milli: 0, confidence_milli: 900, dependencies: vec![], related_entities: vec![],
+            status: GoalStatus::Active,
+        }).unwrap();
         state.population.npcs.insert(NpcId(82), NpcRecord {
             id: NpcId(82), household: HouseholdId(82), life_stage: LifeStage::Adult,
             birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
@@ -885,6 +892,13 @@ mod tests {
             location: LocationId(82), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
             ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
             capabilities: BTreeSet::from([InteractionCapability::Sit]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(830), kind: WorldObjectKind::Workstation, name: "workstation".into(),
+            location: LocationId(82), position: WorldPosition { x_mm: 5_000, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Work]),
             interaction: ObjectInteractionState::Available, quantity: None,
         }).unwrap();
         let mut catalog = ActionCatalog::default();
@@ -904,6 +918,11 @@ mod tests {
         let occupied = runtime.state().population.follow_npc(NpcId(82), SimInstant::from_ticks(6), 20).unwrap();
         assert_eq!(occupied.occupied_object.as_ref().map(|object| object.id), Some(WorldObjectId(820)));
         assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_some());
+        assert_eq!(
+            runtime.state().population.npcs[&NpcId(82)].goals.get(GoalId(83)).unwrap().status,
+            GoalStatus::Active,
+            "a second goal must not begin while the NPC is still seated",
+        );
 
         // Occupancy and its exclusive reservation are durable simulation state,
         // not transient presentation state. A save/restore must preserve both.
@@ -937,6 +956,15 @@ mod tests {
         assert!(vacated.occupied_object.is_none());
         assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_none());
         assert!(vacated.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::ReservationReleased));
+        assert_eq!(
+            vacated.active_activity.as_ref().map(|activity| activity.status),
+            Some(sre_population::ActivityStatus::Approaching),
+            "the next declared goal may begin once host movement releases occupancy",
+        );
+        assert_eq!(
+            runtime.state().population.objects.reservation_for(NpcId(82)).unwrap().object,
+            WorldObjectId(830),
+        );
     }
 
     #[test]
