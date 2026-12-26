@@ -15,7 +15,7 @@ use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, HostNavigationState, HostTravelFeedback, LodCadence, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition};
+use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -323,6 +323,35 @@ impl SimulationRuntime {
                 ));
                 if physically_occupied {
                     continue;
+                }
+                // Promote only explicitly configured, initialized need pressure
+                // into ordinary goals. The threshold and category are catalog
+                // policy; no default need levels or clock-triggered jobs exist.
+                if let Some(catalog) = options.action_catalog {
+                    let needs = state.population.actions.state(*owner)
+                        .map(|action| action.needs.clone()).unwrap_or_default();
+                    for (category, binding) in catalog.need_goal_bindings() {
+                        let Some(level) = needs.get(&binding.need).copied() else { continue; };
+                        if level < binding.threshold_milli { continue; }
+                        let Some(npc) = state.population.npcs.get_mut(owner) else { continue; };
+                        let already_active = npc.goals.iter().any(|goal| {
+                            goal.category == category && goal.status == GoalStatus::Active
+                        });
+                        if already_active { continue; }
+                        let next_id = npc.goals.iter().map(|goal| goal.id.0).max().unwrap_or(0)
+                            .checked_add(1).ok_or(PopulationError::GoalIdExhausted(*owner))?;
+                        let urgency_scaled = u64::from(binding.priority_milli)
+                            .saturating_mul(u64::from(level)) / 1_000;
+                        let priority_milli = u32::try_from(urgency_scaled.max(1))
+                            .map_err(|_| PopulationError::InvalidGoalScale)?;
+                        npc.goals.add(NpcGoal {
+                            id: GoalId(next_id), owner: *owner, category: category.to_owned(),
+                            priority_milli, created_tick: target_tick, review_tick: target_tick,
+                            deadline_tick: None, progress_milli: 0, confidence_milli: 1_000,
+                            dependencies: Vec::new(), related_entities: Vec::new(),
+                            status: GoalStatus::Active,
+                        })?;
+                    }
                 }
                 let choice_and_category = if let Some(npc) = state.population.npcs.get(owner) {
                     if let Some(choice) = npc.goals.choose(*owner, target_tick)? {
