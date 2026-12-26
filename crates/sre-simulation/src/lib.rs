@@ -962,7 +962,11 @@ mod tests {
         );
         let vacated = runtime.state().population.follow_npc(NpcId(82), SimInstant::from_ticks(21), 20).unwrap();
         assert!(vacated.occupied_object.is_none());
-        assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_none());
+        assert!(
+            runtime.state().population.objects.reservation_for(NpcId(82))
+                .is_some_and(|reservation| reservation.object == WorldObjectId(830)),
+            "the chair reservation must be released and replaced by the workstation reservation",
+        );
         assert!(vacated.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::ReservationReleased));
         assert_eq!(
             vacated.active_activity.as_ref().map(|activity| activity.status),
