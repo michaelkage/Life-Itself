@@ -314,6 +314,16 @@ impl SimulationRuntime {
             }
             let mut goal_choices = Vec::new();
             for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
+                // A completed Sit/Work interaction may leave the NPC physically
+                // occupying its object. Do not start another goal until host
+                // movement or an explicit vacate event ends that occupancy.
+                let physically_occupied = state.population.objects.iter().any(|object| matches!(
+                    object.interaction,
+                    ObjectInteractionState::Occupied { npc, .. } if npc == *owner
+                ));
+                if physically_occupied {
+                    continue;
+                }
                 let choice_and_category = if let Some(npc) = state.population.npcs.get(owner) {
                     if let Some(choice) = npc.goals.choose(*owner, target_tick)? {
                         let category = npc.goals.get(choice.goal_id)
@@ -352,7 +362,12 @@ impl SimulationRuntime {
                 }
             }
             let action_events = if let Some(catalog) = options.action_catalog {
-                let action_owners = schedule.owners_due(PopulationSubsystem::Actions).iter().copied().collect();
+                let action_owners = schedule.owners_due(PopulationSubsystem::Actions).iter()
+                    .filter(|owner| !state.population.objects.iter().any(|object| matches!(
+                        object.interaction,
+                        ObjectInteractionState::Occupied { npc, .. } if npc == **owner
+                    )))
+                    .copied().collect();
                 state.population.advance_npc_actions(target_tick, &action_owners, catalog)?
             } else { Vec::new() };
             let object_events = schedule.owners_due(PopulationSubsystem::Decisions).iter()
