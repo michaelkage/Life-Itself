@@ -1361,6 +1361,12 @@ mod tests {
         let followed = state.follow_npc(NpcId(1), SimInstant::from_ticks(2), 10).unwrap();
         assert_eq!(followed.latest_activity.unwrap().status, ActivityStatus::Completed);
         assert!(followed.recent_object_events.iter().any(|event| event.kind == ObjectEventKind::Completed));
+        assert_eq!(followed.occupied_object.as_ref().map(|object| object.id), Some(WorldObjectId(10)));
+        assert!(state.objects.reservation_for(NpcId(1)).is_some());
+        state.vacate_object(NpcId(1), SimInstant::from_ticks(3)).unwrap();
+        let vacated = state.follow_npc(NpcId(1), SimInstant::from_ticks(3), 10).unwrap();
+        assert!(vacated.occupied_object.is_none());
+        assert!(vacated.recent_object_events.iter().any(|event| event.kind == ObjectEventKind::ReservationReleased));
         assert!(state.objects.reservation_for(NpcId(1)).is_none());
     }
 
