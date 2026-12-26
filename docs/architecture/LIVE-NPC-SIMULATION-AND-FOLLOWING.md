@@ -228,3 +228,33 @@ routine-window, or idle-time callback changes needs implicitly.
 Follow snapshots expose the same authoritative need map used by action
 execution. This makes an NPC's visible condition inspectable without a
 presentation layer inventing recovery or deterioration.
+
+
+## Need-aware autonomous goal selection
+
+Need pressure becomes actionable only through an explicit `ActionCatalog`
+binding. A binding names the semantic goal category, typed need dimension,
+minimum pressure threshold, and base priority. The Decisions LOD stage reads
+the NPC's initialized need state and creates an ordinary goal when pressure
+reaches the configured threshold. Goal priority scales deterministically with
+the measured pressure. Existing active goals in that category are reused;
+goal identifiers are allocated monotonically from that NPC's current goal set.
+
+The resulting goal follows the same execution path as every other goal:
+
+- A category bound to an object capability discovers and reserves the nearest
+  usable object. The host supplies the live transform and performs movement;
+  the simulation never teleports the NPC.
+- A category bound to desired world facts invokes the bounded action planner.
+  Action preconditions, resource costs, and declared inventory effects are
+  checked before execution.
+- A completed action applies its explicitly declared `NeedEffect` in the
+  same atomic completion as facts, inventory, activity evidence, and goal
+  progress. Follow snapshots expose the actual updated need map and completed
+  action evidence.
+
+No need level is fabricated when a dimension is absent. No need decays or
+recovers merely because time passes. Thresholds, goal categories, desired
+facts/object capabilities, and action consequences are content configuration,
+not hidden hard-coded assumptions. If a resource or object is unavailable, the
+goal remains unresolved and no fictional completion or need recovery occurs.
