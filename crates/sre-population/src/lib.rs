@@ -949,6 +949,7 @@ impl PopulationState {
         }
         if let Some(action_state) = self.actions.state(owner) {
             snapshot.inventory = action_state.inventory.clone();
+            snapshot.needs = action_state.needs.clone();
             snapshot.action_facts = action_state.facts.clone();
         }
         snapshot.recent_action_events = self.actions.events(owner)
