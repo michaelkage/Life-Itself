@@ -890,6 +890,16 @@ mod tests {
         assert_eq!(occupied.occupied_object.as_ref().map(|object| object.id), Some(WorldObjectId(820)));
         assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_some());
 
+        // Occupancy and its exclusive reservation are durable simulation state,
+        // not transient presentation state. A save/restore must preserve both.
+        let checkpoint = runtime.checkpoint().unwrap();
+        runtime = SimulationRuntime::restore(checkpoint).unwrap();
+        let restored = runtime.state().population.follow_npc(
+            NpcId(82), SimInstant::from_ticks(6), 20,
+        ).unwrap();
+        assert_eq!(restored.occupied_object.as_ref().map(|object| object.id), Some(WorldObjectId(820)));
+        assert!(runtime.state().population.objects.reservation_for(NpcId(82)).is_some());
+
         // Many elapsed ticks with no transform cannot release the occupancy.
         let no_transform = PopulationTickOptions::empty();
         runtime.execute_population_tick_with_households(
