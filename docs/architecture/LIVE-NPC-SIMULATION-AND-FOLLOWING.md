@@ -208,3 +208,23 @@ Host approach dispatch is limited to Reserved/Approaching states. Once the NPC a
 
 
 Host transform feedback also ends occupancy: on a Decisions tick with a valid actor transform, an occupied NPC is released only when the real transform is outside the object's configured interaction radius. Missing transform feedback leaves occupancy intact, regardless of elapsed simulation time. The explicit vacate API remains available to hosts that receive a stronger engine-side seat/interaction-ended signal.
+
+## Explicit NPC needs and action consequences
+
+NPC need levels are typed, fixed-point values in the inclusive range 0–1,000.
+The simulation does not infer that sitting restores energy, eating reduces
+hunger, or any other activity changes a need. A domain owner initializes the
+need dimensions it actually tracks, and the action catalog must explicitly bind
+a signed `NeedEffect` to an action before completion can change those values.
+Positive deltas satisfy a need; negative deltas increase its pressure.
+
+Need effects are applied only on the action's completion tick, alongside its
+declared fact and inventory effects, goal progress, activity completion, and
+action evidence. Missing need initialization and out-of-range results reject
+the completion. Action runtime, activity ledger, and goal state are staged
+together, so a rejected consequence publishes none of them. No elapsed-time,
+routine-window, or idle-time callback changes needs implicitly.
+
+Follow snapshots expose the same authoritative need map used by action
+execution. This makes an NPC's visible condition inspectable without a
+presentation layer inventing recovery or deterioration.
