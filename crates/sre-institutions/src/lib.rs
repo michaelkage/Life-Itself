@@ -714,14 +714,14 @@ mod tests {
         for person in 1..=3 {
             state.workforce.hire(EmployerId(1), PersonId(person), RoleId(10), person, 2_400).unwrap();
         }
-        state.workforce.update_financials(EmployerId(1), 5_000_000, 0).unwrap();
+        state.workforce.update_financials(EmployerId(1), 20_000_000, 0).unwrap();
         let (events, wellbeing) = state.settle_employer_period(
             EmployerId(1), 1, 600, InstitutionEventId(2_000),
         ).unwrap();
         assert!(events.iter().any(|event| matches!(event,
             WorkforceEvent::LaidOff { person: PersonId(3), .. })));
         assert!(events.iter().any(|event| matches!(event,
-            WorkforceEvent::PeriodSettled { payroll_minor: 5_000_000, insolvent: false, .. })));
+            WorkforceEvent::PeriodSettled { payroll_minor: 20_000_000, insolvent: false, .. })));
         assert_eq!(wellbeing.len(), 1);
         assert_eq!(state.workforce.employee(PersonId(3)).unwrap().status, EmploymentStatus::LaidOff);
         assert_eq!(state.workforce.employee(PersonId(1)).unwrap().status, EmploymentStatus::Active);
