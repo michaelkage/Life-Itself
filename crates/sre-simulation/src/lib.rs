@@ -1173,15 +1173,19 @@ mod tests {
         assert!(first.goal_choices.iter().any(|(owner, _)| *owner == NpcId(501)));
         assert_eq!(runtime.state().population.npcs[&NpcId(501)].goals.iter().count(), 1);
 
-        let second_options = PopulationTickOptions {
-            action_catalog: Some(&catalog), ..PopulationTickOptions::empty()
-        };
-        runtime.execute_population_tick_with_households(
-            SimInstant::from_ticks(2), &LodCadence::default(),
-            &BTreeMap::new(), &BTreeSet::new(), second_options,
-        ).unwrap();
+        // Let the normal LOD cadence advance the planned action. No wall-clock
+        // timer or scheduled job is introduced by this test or the simulation.
+        for tick in 2..=20 {
+            let options = PopulationTickOptions {
+                action_catalog: Some(&catalog), ..PopulationTickOptions::empty()
+            };
+            runtime.execute_population_tick_with_households(
+                SimInstant::from_ticks(tick), &LodCadence::default(),
+                &BTreeMap::new(), &BTreeSet::new(), options,
+            ).unwrap();
+        }
         let followed = runtime.state().population.follow_npc(
-            NpcId(501), SimInstant::from_ticks(2), 20,
+            NpcId(501), SimInstant::from_ticks(20), 20,
         ).unwrap();
         assert_eq!(followed.needs.get(&NeedKind::Hunger), Some(&300));
         assert!(followed.recent_action_events.iter().any(|event|
