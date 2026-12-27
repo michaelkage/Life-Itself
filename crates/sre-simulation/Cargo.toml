@@ -15,6 +15,7 @@ sre-events = { path = "../sre-events" }
 sre-runtime = { path = "../sre-runtime" }
 sre-persistence = { path = "../sre-persistence" }
 sre-economy = { path = "../sre-economy" }
+sre-institutions = { path = "../sre-institutions" }
 sre-world = { path = "../sre-world" }
 sre-population = { path = "../sre-population" }
 
