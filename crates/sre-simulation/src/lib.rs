@@ -11,7 +11,7 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, CommerceError, Economy, LedgerTransaction, PurchaseRequest, SaleReceipt, TransactionId};
+use sre_economy::{ApplyOutcome, CommerceError, Economy, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{InstitutionEvent, InstitutionState, PersonId, WellbeingBehaviorSignal};
 use thiserror::Error;
@@ -52,6 +52,7 @@ pub enum SimulationEvent {
     Institution(InstitutionEvent),
     PopulationTick(Box<PopulationTickEvent>),
     CommerceSale(CommerceSaleEvent),
+    CommerceRestock(CommerceRestockEvent),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -73,6 +74,11 @@ pub struct PopulationTickEvent {
 pub struct CommerceSaleEvent {
     pub receipt: SaleReceipt,
     pub transaction: LedgerTransaction,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommerceRestockEvent {
+    pub receipt: RestockReceipt,
 }
 
 pub struct PopulationTickOptions<'a> {
@@ -185,6 +191,35 @@ impl SimulationRuntime {
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed_sale.expect("successful commerce tick must publish its sale")))
+    }
+
+    /// Applies an explicit inventory delivery/restock inside an atomic tick.
+    /// Replayed restock event IDs cannot add stock a second time.
+    pub fn execute_commerce_restock(
+        &mut self,
+        target_tick: SimInstant,
+        request: RestockRequest,
+    ) -> Result<(TickCommit, CommerceRestockEvent), AtomicTickError<CommerceTickError>> {
+        if request.event.0 >= (1_u64 << 61) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        if self.runtime.state().economy.commerce.restock_receipt(request.event).is_some() {
+            return Err(AtomicTickError::Stage(CommerceTickError::AlreadyRestocked));
+        }
+        let mut committed_restock = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let receipt = state.economy.commerce.restock(request)
+                .map_err(CommerceTickError::from)?;
+            let restock = CommerceRestockEvent { receipt };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 61) | request.event.0),
+                order: event_order(target_tick, 19, sre_core::EntityId::new(request.listing.0), 0),
+                payload: SimulationEvent::CommerceRestock(restock.clone()),
+            });
+            committed_restock = Some(restock);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed_restock.expect("successful restock tick must publish its event")))
     }
 
     pub fn tick(&self) -> SimInstant { self.runtime.tick() }
@@ -520,6 +555,8 @@ pub enum CommerceTickError {
     TransactionIdOutOfRange,
     #[error("commerce transaction has already been committed to the simulation journal")]
     AlreadySettled,
+    #[error("commerce restock has already been committed to the simulation journal")]
+    AlreadyRestocked,
     #[error("commerce ledger transaction was not produced")]
     MissingLedgerTransaction,
     #[error(transparent)]
@@ -602,6 +639,34 @@ mod tests {
         assert_eq!(
             runtime.execute_commerce_purchase(SimInstant::from_ticks(2), request),
             Err(AtomicTickError::Stage(CommerceTickError::AlreadySettled))
+        );
+        assert_eq!(runtime.state(), &before);
+        assert_eq!(runtime.tick(), SimInstant::from_ticks(1));
+    }
+
+    #[test]
+    fn commerce_restock_is_journaled_and_cannot_duplicate_supply() {
+        let mut state = funded_state();
+        state.economy.commerce.register_listing(sre_economy::CommerceListing {
+            id: sre_economy::GoodId(2), seller: 1, seller_account: AccountId(1),
+            name: "Bread".into(), currency: CurrencyCode::new("USD").unwrap(),
+            base_unit_price_minor: 100, available_units: 3, max_elasticity_bps: 1_000,
+            fulfilled_demand_units: 0,
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let request = RestockRequest { event: TransactionId(902), listing: sre_economy::GoodId(2), units: 7 };
+        let (commit, event) = runtime.execute_commerce_restock(SimInstant::from_ticks(1), request).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert_eq!(event.receipt.remaining_units, 10);
+        assert_eq!(runtime.state().economy.commerce.listing(sre_economy::GoodId(2)).unwrap().available_units, 10);
+        assert!(matches!(
+            &runtime.journal().records()[0].payload,
+            SimulationEvent::CommerceRestock(restock) if restock == &event
+        ));
+        let before = runtime.state().clone();
+        assert_eq!(
+            runtime.execute_commerce_restock(SimInstant::from_ticks(2), request),
+            Err(AtomicTickError::Stage(CommerceTickError::AlreadyRestocked))
         );
         assert_eq!(runtime.state(), &before);
         assert_eq!(runtime.tick(), SimInstant::from_ticks(1));
