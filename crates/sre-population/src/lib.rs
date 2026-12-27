@@ -853,6 +853,22 @@ impl PopulationState {
     pub fn complete_object_interaction(
         &mut self, owner: NpcId, tick: SimInstant,
     ) -> Result<WorldObjectEvent, PopulationError> {
+        self.complete_object_interaction_with_need_effects(owner, tick, &[])
+    }
+
+    pub fn complete_object_interaction_with_catalog(
+        &mut self, owner: NpcId, tick: SimInstant, catalog: &ActionCatalog,
+    ) -> Result<WorldObjectEvent, PopulationError> {
+        let reservation = self.objects.reservation_for(owner).cloned()
+            .ok_or(ObjectError::NoReservation(owner))?;
+        self.complete_object_interaction_with_need_effects(
+            owner, tick, catalog.object_need_effects(reservation.capability),
+        )
+    }
+
+    fn complete_object_interaction_with_need_effects(
+        &mut self, owner: NpcId, tick: SimInstant, need_effects: &[NeedEffect],
+    ) -> Result<WorldObjectEvent, PopulationError> {
         let reservation = self.objects.reservation_for(owner).cloned()
             .ok_or(ObjectError::NoReservation(owner))?;
         let mut staged_objects = self.objects.clone();
@@ -868,8 +884,8 @@ impl PopulationState {
             staged_goals.update_progress(goal, 1_000, None)?;
         }
         let mut staged_actions = self.actions.clone();
-        staged_actions.apply_object_completion(
-            owner, event.id, reservation.object.0, reservation.capability,
+        staged_actions.apply_object_completion_with_need_effects(
+            owner, event.id, reservation.object.0, reservation.capability, need_effects,
         )?;
         self.objects = staged_objects;
         self.activities = staged_activities;
