@@ -276,9 +276,13 @@ mod tests {
     #[test]
     fn scarcity_price_rises_and_restock_relaxes_it() {
         let mut economy = funded_economy();
+        let currency = economy.commerce.listing(GoodId(1)).unwrap().currency.clone();
+        economy.ledger.create_account(LedgerAccount {
+            id: AccountId(3), currency, debit_balance: 500_000, allow_overdraft: false,
+        }).unwrap();
         let before = economy.commerce.listing(GoodId(1)).unwrap().unit_price_minor().unwrap();
         economy.purchase_good(PurchaseRequest {
-            transaction: TransactionId(4), buyer: 7, buyer_account: AccountId(2),
+            transaction: TransactionId(4), buyer: 7, buyer_account: AccountId(3),
             listing: GoodId(1), units: 5,
         }).unwrap();
         let scarce = economy.commerce.listing(GoodId(1)).unwrap().unit_price_minor().unwrap();
