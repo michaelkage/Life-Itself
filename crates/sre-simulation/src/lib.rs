@@ -1135,6 +1135,10 @@ mod tests {
             birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
             goals: GoalBook::default(),
         });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(501), status: PresenceStatus::AtLocation, location: LocationId(501),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
         state.population.initialize_npc_action_state(
             NpcId(501), BTreeSet::new(), BTreeMap::new(),
         ).unwrap();
