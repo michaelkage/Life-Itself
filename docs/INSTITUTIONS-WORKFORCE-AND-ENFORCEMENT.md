@@ -12,7 +12,9 @@ A listing identifies its seller, seller treasury account, good, currency, base
 price, available stock and bounded price elasticity. A purchase is a concrete
 buyer command: it validates stock and account currencies, posts the balanced
 ledger transaction, decrements inventory, updates demand pressure and stores a
-sale receipt as one staged state transition.
+sale receipt as one staged state transition. `SimulationRuntime::execute_commerce_purchase`
+places that operation inside the whole-tick transaction and journals the exact
+ledger postings alongside the receipt. A rejected purchase publishes neither.
 
 A transaction ID can be replayed with the same purchase request and returns the
 original receipt without charging the buyer or consuming stock twice. Reusing
