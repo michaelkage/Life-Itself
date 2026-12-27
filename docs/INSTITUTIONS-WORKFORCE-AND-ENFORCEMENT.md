@@ -25,7 +25,17 @@ Prices are deterministic. The scarcity premium is calculated from fulfilled
 demand relative to remaining stock and a listing's configured maximum
 elasticity. Explicit restocking increases supply and reduces that pressure.
 `SimulationRuntime::execute_commerce_restock` journals deliveries/restocks as
-atomic events too, with event-ID replay protection. The engine does not invent
+atomic events too, with event-ID replay protection. Customer wallets are registered against ledger accounts, and shopfronts bind
+a physical service-point object and location to the listings actually sold there.
+`SimulationRuntime::execute_npc_shop_purchase` resolves the NPC's wallet
+from that registration and rejects purchases unless the NPC's authoritative
+presence is at the shop and its object ledger contains a completed inspection
+of that exact service point. The purchase and receipt are then committed to the
+simulation journal as one atomic tick. This is the physical commerce boundary;
+autonomous need-to-shop goal selection and purchase quantity policy are the next
+integration layer.
+
+The engine does not invent
 buyers, sales, production, deliveries or market shocks; those enter through
 observed or explicitly simulated events. Production,
 supplier networks, customer choice and household shopping goals remain future
