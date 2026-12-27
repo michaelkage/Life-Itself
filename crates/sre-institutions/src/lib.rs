@@ -800,6 +800,36 @@ mod tests {
     }
 
     #[test]
+    fn employer_period_settlement_replays_without_repeating_layoffs_or_pressure() {
+        let mut state = InstitutionState::default();
+        state.workforce.register_employer(employer()).unwrap();
+        for person in 1..=3 {
+            state.workforce.hire(EmployerId(1), PersonId(person), RoleId(10), person, 2_400).unwrap();
+        }
+        state.workforce.update_financials(EmployerId(1), 20_000_000, 0).unwrap();
+        let first = state.settle_employer_period(EmployerId(1), 1, 600, InstitutionEventId(3_000)).unwrap();
+        state.wellbeing.apply(PressureEvent {
+            id: InstitutionEventId(4_000), person: PersonId(3), source: PressureSource::FinancialShock,
+            stress_delta_milli: 100, exhaustion_delta_milli: 0, tick: 601,
+        }).unwrap();
+        let replay = state.settle_employer_period(EmployerId(1), 1, 600, InstitutionEventId(3_000)).unwrap();
+        assert_eq!(first, replay);
+        assert_eq!(state.wellbeing.record(PersonId(3)).stress_milli, 280);
+    }
+
+    #[test]
+    fn closing_an_employer_records_all_layoffs_and_distress() {
+        let mut state = InstitutionState::default();
+        state.workforce.register_employer(employer()).unwrap();
+        state.workforce.hire(EmployerId(1), PersonId(1), RoleId(10), 1, 2_400).unwrap();
+        let (events, wellbeing) = state.close_employer(EmployerId(1), 50, InstitutionEventId(5_000)).unwrap();
+        assert!(events.iter().any(|event| matches!(event, WorkforceEvent::EmployerClosed { .. })));
+        assert_eq!(wellbeing.len(), 1);
+        assert_eq!(state.workforce.employee(PersonId(1)).unwrap().status, EmploymentStatus::LaidOff);
+        assert_eq!(state.workforce.employer(EmployerId(1)).unwrap().status, EmployerStatus::Closed);
+    }
+
+    #[test]
     fn revenue_shortfall_cuts_newest_hires_and_applies_wellbeing_pressure() {
         let mut state = InstitutionState::default();
         state.workforce.register_employer(employer()).unwrap();
