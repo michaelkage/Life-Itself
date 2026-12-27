@@ -1,0 +1,655 @@
+//! Deterministic public institutions, employment, regulatory enforcement and
+//! human wellbeing state for the Life Itself simulation.
+//!
+//! This crate records explicit world transitions. It does not dispatch NPCs to
+//! jobs, infer crimes, diagnose mental illness, or silently punish businesses.
+//! Hosts and higher-level planners supply observed events and explicit choices.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use thiserror::Error;
+
+macro_rules! id_type {
+    ($name:ident) => {
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub u64);
+    };
+}
+id_type!(EmployerId);
+id_type!(PersonId);
+id_type!(RoleId);
+id_type!(ShiftId);
+id_type!(AgencyId);
+id_type!(CaseId);
+id_type!(EvidenceId);
+id_type!(InstitutionEventId);
+
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum InstitutionError {
+    #[error("identifier already exists")]
+    DuplicateId,
+    #[error("referenced institution, employer, role, person, shift, agency, or case does not exist")]
+    UnknownEntity,
+    #[error("entity is not in a state that permits this transition")]
+    InvalidTransition,
+    #[error("invalid name, interval, amount, or capacity")]
+    InvalidValue,
+    #[error("the funded position limit has been reached")]
+    NoFundedPosition,
+    #[error("the shift has no remaining capacity")]
+    ShiftFull,
+    #[error("employee and shift roles do not match")]
+    RoleMismatch,
+    #[error("the shift is not active at the supplied simulation tick")]
+    ShiftNotActive,
+    #[error("the shift assignment already exists")]
+    DuplicateAssignment,
+    #[error("the agency is not authorized for this action")]
+    UnauthorizedAction,
+    #[error("the case lacks the evidence required for this action")]
+    InsufficientEvidence,
+    #[error("evidence identifier was reused with different content")]
+    ConflictingEvidence,
+    #[error("event identifier was reused with different content")]
+    ConflictingEvent,
+    #[error("numeric arithmetic overflow")]
+    ArithmeticOverflow,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum EmployerStatus { Operating, Insolvent, Closed }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum EmploymentStatus { Active, Suspended, LaidOff, Resigned, Terminated }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct JobRole {
+    pub id: RoleId,
+    pub title: String,
+    pub department: String,
+    pub funded_positions: u32,
+    pub active_positions: u32,
+    pub hourly_wage_minor: u64,
+    pub standard_weekly_minutes: u32,
+}
+
+impl JobRole {
+    pub fn validate(&self) -> Result<(), InstitutionError> {
+        if self.title.trim().is_empty() || self.department.trim().is_empty()
+            || self.funded_positions < self.active_positions
+            || self.standard_weekly_minutes == 0
+            || self.standard_weekly_minutes > 10_080
+        { return Err(InstitutionError::InvalidValue); }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Employer {
+    pub id: EmployerId,
+    pub name: String,
+    pub status: EmployerStatus,
+    pub roles: BTreeMap<RoleId, JobRole>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Employee {
+    pub person: PersonId,
+    pub employer: EmployerId,
+    pub role: RoleId,
+    pub hired_tick: u64,
+    pub status: EmploymentStatus,
+    pub contracted_weekly_minutes: u32,
+    pub assigned_shifts: BTreeSet<ShiftId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkShift {
+    pub id: ShiftId,
+    pub employer: EmployerId,
+    pub role: RoleId,
+    pub starts_at: u64,
+    pub ends_at: u64,
+    pub capacity: u32,
+    pub assigned: BTreeSet<PersonId>,
+    pub clocked_in: BTreeSet<PersonId>,
+}
+
+impl WorkShift {
+    pub fn is_active_at(&self, tick: u64) -> bool {
+        self.starts_at <= tick && tick < self.ends_at
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WorkforceEvent {
+    EmployerRegistered { employer: EmployerId },
+    Hired { employer: EmployerId, person: PersonId, role: RoleId, tick: u64 },
+    ShiftCreated { shift: ShiftId, employer: EmployerId, role: RoleId },
+    ShiftAssigned { shift: ShiftId, person: PersonId },
+    ClockedIn { shift: ShiftId, person: PersonId, tick: u64 },
+    ClockedOut { shift: ShiftId, person: PersonId, tick: u64 },
+    LaidOff { employer: EmployerId, person: PersonId, role: RoleId, tick: u64, reason: String },
+    EmployerClosed { employer: EmployerId, tick: u64 },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkforceState {
+    employers: BTreeMap<EmployerId, Employer>,
+    employees: BTreeMap<PersonId, Employee>,
+    shifts: BTreeMap<ShiftId, WorkShift>,
+    processed_events: BTreeSet<InstitutionEventId>,
+}
+
+impl WorkforceState {
+    pub fn employer(&self, id: EmployerId) -> Option<&Employer> { self.employers.get(&id) }
+    pub fn employee(&self, id: PersonId) -> Option<&Employee> { self.employees.get(&id) }
+    pub fn shift(&self, id: ShiftId) -> Option<&WorkShift> { self.shifts.get(&id) }
+    pub fn employers(&self) -> impl Iterator<Item = &Employer> { self.employers.values() }
+    pub fn employees(&self) -> impl Iterator<Item = &Employee> { self.employees.values() }
+    pub fn shifts(&self) -> impl Iterator<Item = &WorkShift> { self.shifts.values() }
+
+    pub fn register_employer(&mut self, employer: Employer) -> Result<WorkforceEvent, InstitutionError> {
+        if employer.name.trim().is_empty() || employer.roles.values().any(|r| r.validate().is_err())
+            || employer.roles.iter().any(|(id, role)| *id != role.id)
+        { return Err(InstitutionError::InvalidValue); }
+        if self.employers.contains_key(&employer.id) { return Err(InstitutionError::DuplicateId); }
+        let id = employer.id;
+        self.employers.insert(id, employer);
+        Ok(WorkforceEvent::EmployerRegistered { employer: id })
+    }
+
+    pub fn hire(
+        &mut self, employer_id: EmployerId, person: PersonId, role_id: RoleId,
+        hired_tick: u64, contracted_weekly_minutes: u32,
+    ) -> Result<WorkforceEvent, InstitutionError> {
+        if self.employees.contains_key(&person) { return Err(InstitutionError::DuplicateId); }
+        let employer = self.employers.get_mut(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        if employer.status != EmployerStatus::Operating { return Err(InstitutionError::InvalidTransition); }
+        let role = employer.roles.get_mut(&role_id).ok_or(InstitutionError::UnknownEntity)?;
+        if role.active_positions >= role.funded_positions { return Err(InstitutionError::NoFundedPosition); }
+        if contracted_weekly_minutes == 0 || contracted_weekly_minutes > 10_080 {
+            return Err(InstitutionError::InvalidValue);
+        }
+        role.active_positions = role.active_positions.checked_add(1).ok_or(InstitutionError::ArithmeticOverflow)?;
+        self.employees.insert(person, Employee {
+            person, employer: employer_id, role: role_id, hired_tick, status: EmploymentStatus::Active,
+            contracted_weekly_minutes, assigned_shifts: BTreeSet::new(),
+        });
+        Ok(WorkforceEvent::Hired { employer: employer_id, person, role: role_id, tick: hired_tick })
+    }
+
+    pub fn create_shift(&mut self, shift: WorkShift) -> Result<WorkforceEvent, InstitutionError> {
+        if shift.starts_at >= shift.ends_at || shift.capacity == 0 || !shift.assigned.is_empty()
+            || !shift.clocked_in.is_empty() || self.shifts.contains_key(&shift.id)
+        { return Err(if self.shifts.contains_key(&shift.id) { InstitutionError::DuplicateId } else { InstitutionError::InvalidValue }); }
+        let employer = self.employers.get(&shift.employer).ok_or(InstitutionError::UnknownEntity)?;
+        if employer.status != EmployerStatus::Operating || !employer.roles.contains_key(&shift.role) {
+            return Err(InstitutionError::InvalidTransition);
+        }
+        let id = shift.id; let employer_id = shift.employer; let role = shift.role;
+        self.shifts.insert(id, shift);
+        Ok(WorkforceEvent::ShiftCreated { shift: id, employer: employer_id, role })
+    }
+
+    pub fn assign_shift(&mut self, shift_id: ShiftId, person: PersonId) -> Result<WorkforceEvent, InstitutionError> {
+        let employee = self.employees.get(&person).ok_or(InstitutionError::UnknownEntity)?;
+        if employee.status != EmploymentStatus::Active { return Err(InstitutionError::InvalidTransition); }
+        let shift = self.shifts.get_mut(&shift_id).ok_or(InstitutionError::UnknownEntity)?;
+        if shift.employer != employee.employer || shift.role != employee.role { return Err(InstitutionError::RoleMismatch); }
+        if shift.assigned.contains(&person) { return Err(InstitutionError::DuplicateAssignment); }
+        if shift.assigned.len() >= shift.capacity as usize { return Err(InstitutionError::ShiftFull); }
+        shift.assigned.insert(person);
+        self.employees.get_mut(&person).expect("employee validated").assigned_shifts.insert(shift_id);
+        Ok(WorkforceEvent::ShiftAssigned { shift: shift_id, person })
+    }
+
+    pub fn clock_in(&mut self, shift_id: ShiftId, person: PersonId, tick: u64) -> Result<WorkforceEvent, InstitutionError> {
+        let employee = self.employees.get(&person).ok_or(InstitutionError::UnknownEntity)?;
+        if employee.status != EmploymentStatus::Active { return Err(InstitutionError::InvalidTransition); }
+        let shift = self.shifts.get_mut(&shift_id).ok_or(InstitutionError::UnknownEntity)?;
+        if !shift.assigned.contains(&person) { return Err(InstitutionError::InvalidTransition); }
+        if !shift.is_active_at(tick) { return Err(InstitutionError::ShiftNotActive); }
+        if !shift.clocked_in.insert(person) { return Err(InstitutionError::DuplicateAssignment); }
+        Ok(WorkforceEvent::ClockedIn { shift: shift_id, person, tick })
+    }
+
+    pub fn clock_out(&mut self, shift_id: ShiftId, person: PersonId, tick: u64) -> Result<WorkforceEvent, InstitutionError> {
+        let shift = self.shifts.get_mut(&shift_id).ok_or(InstitutionError::UnknownEntity)?;
+        if tick < shift.starts_at || !shift.clocked_in.remove(&person) {
+            return Err(InstitutionError::InvalidTransition);
+        }
+        Ok(WorkforceEvent::ClockedOut { shift: shift_id, person, tick })
+    }
+
+    /// Reduces funded headcount and lays off the most recently hired active
+    /// employees first. Selection is deterministic and the decision is explicit.
+    pub fn cut_positions(
+        &mut self, employer_id: EmployerId, role_id: RoleId, count: u32,
+        reason: &str, tick: u64,
+    ) -> Result<Vec<WorkforceEvent>, InstitutionError> {
+        if count == 0 || reason.trim().is_empty() { return Err(InstitutionError::InvalidValue); }
+        let employer = self.employers.get_mut(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        let role = employer.roles.get_mut(&role_id).ok_or(InstitutionError::UnknownEntity)?;
+        if count > role.active_positions { return Err(InstitutionError::InvalidValue); }
+        let mut candidates: Vec<_> = self.employees.values()
+            .filter(|e| e.employer == employer_id && e.role == role_id && e.status == EmploymentStatus::Active)
+            .map(|e| (e.hired_tick, e.person)).collect();
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        if candidates.len() < count as usize { return Err(InstitutionError::InvalidTransition); }
+        let selected: Vec<_> = candidates.into_iter().take(count as usize).collect();
+        role.funded_positions = role.funded_positions.checked_sub(count).ok_or(InstitutionError::ArithmeticOverflow)?;
+        role.active_positions = role.active_positions.checked_sub(count).ok_or(InstitutionError::ArithmeticOverflow)?;
+        let mut events = Vec::with_capacity(selected.len());
+        for (_, person) in selected {
+            let employee = self.employees.get_mut(&person).expect("candidate came from employee registry");
+            employee.status = EmploymentStatus::LaidOff;
+            for shift_id in std::mem::take(&mut employee.assigned_shifts) {
+                if let Some(shift) = self.shifts.get_mut(&shift_id) {
+                    shift.assigned.remove(&person);
+                    shift.clocked_in.remove(&person);
+                }
+            }
+            events.push(WorkforceEvent::LaidOff {
+                employer: employer_id, person, role: role_id, tick, reason: reason.to_owned(),
+            });
+        }
+        Ok(events)
+    }
+
+    pub fn close_employer(&mut self, employer_id: EmployerId, tick: u64) -> Result<Vec<WorkforceEvent>, InstitutionError> {
+        let employer = self.employers.get_mut(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        if employer.status == EmployerStatus::Closed { return Err(InstitutionError::InvalidTransition); }
+        employer.status = EmployerStatus::Closed;
+        let roles: Vec<_> = employer.roles.values().map(|r| (r.id, r.active_positions)).collect();
+        let mut events = Vec::new();
+        for (role, count) in roles {
+            if count > 0 {
+                events.extend(self.cut_positions(employer_id, role, count, "employer_closed", tick)?);
+            }
+        }
+        events.push(WorkforceEvent::EmployerClosed { employer: employer_id, tick });
+        Ok(events)
+    }
+
+    pub fn active_shift_count(&self, role: RoleId, tick: u64) -> usize {
+        self.shifts.values().filter(|s| s.role == role && s.is_active_at(tick)).count()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AgencyKind { Police, Nafdac, EnvironmentalProtection, FireService, TrafficAuthority, PublicHealth, LabourInspectorate }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Agency {
+    pub id: AgencyId,
+    pub name: String,
+    pub kind: AgencyKind,
+    pub jurisdiction: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CaseEvidence {
+    pub id: EvidenceId,
+    pub source: String,
+    pub description: String,
+    pub observed_tick: u64,
+    pub strength_milli: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum CaseStatus { Open, Investigating, NoticeIssued, Arrested, Charged, Closed }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum EnforcementActionKind {
+    InvestigationStarted,
+    StopAndQuestion,
+    Inspection,
+    SampleCollected,
+    ComplianceNotice,
+    ProductRecall,
+    GoodsSeized,
+    FacilitySuspended,
+    Arrest,
+    ChargeFiled,
+    CaseClosed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EnforcementAction {
+    pub action_id: InstitutionEventId,
+    pub kind: EnforcementActionKind,
+    pub tick: u64,
+    pub rationale: String,
+    pub authority_reference: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EnforcementCase {
+    pub id: CaseId,
+    pub agency: AgencyId,
+    pub subject: String,
+    pub opened_tick: u64,
+    pub status: CaseStatus,
+    pub evidence: BTreeMap<EvidenceId, CaseEvidence>,
+    pub actions: Vec<EnforcementAction>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum EnforcementEvent {
+    AgencyRegistered { agency: AgencyId, kind: AgencyKind },
+    CaseOpened { case: CaseId, agency: AgencyId, subject: String, tick: u64 },
+    EvidenceRecorded { case: CaseId, evidence: EvidenceId, tick: u64 },
+    ActionRecorded { case: CaseId, action: EnforcementActionKind, tick: u64 },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EnforcementState {
+    agencies: BTreeMap<AgencyId, Agency>,
+    cases: BTreeMap<CaseId, EnforcementCase>,
+    processed_actions: BTreeMap<InstitutionEventId, EnforcementAction>,
+}
+
+impl EnforcementState {
+    pub fn agency(&self, id: AgencyId) -> Option<&Agency> { self.agencies.get(&id) }
+    pub fn case(&self, id: CaseId) -> Option<&EnforcementCase> { self.cases.get(&id) }
+    pub fn cases(&self) -> impl Iterator<Item = &EnforcementCase> { self.cases.values() }
+
+    pub fn register_agency(&mut self, agency: Agency) -> Result<EnforcementEvent, InstitutionError> {
+        if agency.name.trim().is_empty() || agency.jurisdiction.trim().is_empty() { return Err(InstitutionError::InvalidValue); }
+        if self.agencies.contains_key(&agency.id) { return Err(InstitutionError::DuplicateId); }
+        let event = EnforcementEvent::AgencyRegistered { agency: agency.id, kind: agency.kind };
+        self.agencies.insert(agency.id, agency);
+        Ok(event)
+    }
+
+    pub fn open_case(
+        &mut self, id: CaseId, agency_id: AgencyId, subject: impl Into<String>, tick: u64,
+    ) -> Result<EnforcementEvent, InstitutionError> {
+        let agency = self.agencies.get(&agency_id).ok_or(InstitutionError::UnknownEntity)?;
+        let subject = subject.into();
+        if subject.trim().is_empty() { return Err(InstitutionError::InvalidValue); }
+        if self.cases.contains_key(&id) { return Err(InstitutionError::DuplicateId); }
+        self.cases.insert(id, EnforcementCase {
+            id, agency: agency_id, subject: subject.clone(), opened_tick: tick,
+            status: CaseStatus::Open, evidence: BTreeMap::new(), actions: Vec::new(),
+        });
+        Ok(EnforcementEvent::CaseOpened { case: id, agency: agency_id, subject, tick })
+    }
+
+    pub fn record_evidence(&mut self, case_id: CaseId, evidence: CaseEvidence) -> Result<EnforcementEvent, InstitutionError> {
+        let case = self.cases.get_mut(&case_id).ok_or(InstitutionError::UnknownEntity)?;
+        if case.status == CaseStatus::Closed || evidence.source.trim().is_empty()
+            || evidence.description.trim().is_empty() || evidence.strength_milli > 1_000
+        { return Err(InstitutionError::InvalidValue); }
+        if let Some(previous) = case.evidence.get(&evidence.id) {
+            return if previous == &evidence {
+                Ok(EnforcementEvent::EvidenceRecorded { case: case_id, evidence: evidence.id, tick: evidence.observed_tick })
+            } else { Err(InstitutionError::ConflictingEvidence) };
+        }
+        let id = evidence.id; let tick = evidence.observed_tick;
+        case.evidence.insert(id, evidence);
+        Ok(EnforcementEvent::EvidenceRecorded { case: case_id, evidence: id, tick })
+    }
+
+    pub fn record_action(&mut self, case_id: CaseId, action: EnforcementAction) -> Result<EnforcementEvent, InstitutionError> {
+        if let Some(previous) = self.processed_actions.get(&action.action_id) {
+            return if previous == &action {
+                Ok(EnforcementEvent::ActionRecorded { case: case_id, action: action.kind.clone(), tick: action.tick })
+            } else { Err(InstitutionError::ConflictingEvent) };
+        }
+        let case = self.cases.get_mut(&case_id).ok_or(InstitutionError::UnknownEntity)?;
+        if case.status == CaseStatus::Closed || action.rationale.trim().is_empty() { return Err(InstitutionError::InvalidTransition); }
+        let agency = self.agencies.get(&case.agency).ok_or(InstitutionError::UnknownEntity)?;
+        let evidence_strength: u32 = case.evidence.values().map(|e| u32::from(e.strength_milli)).sum();
+        let authorized = match action.kind {
+            EnforcementActionKind::InvestigationStarted | EnforcementActionKind::StopAndQuestion =>
+                agency.kind == AgencyKind::Police,
+            EnforcementActionKind::Inspection | EnforcementActionKind::SampleCollected =>
+                matches!(agency.kind, AgencyKind::Nafdac | AgencyKind::EnvironmentalProtection | AgencyKind::PublicHealth | AgencyKind::LabourInspectorate),
+            EnforcementActionKind::ComplianceNotice | EnforcementActionKind::ProductRecall
+            | EnforcementActionKind::GoodsSeized | EnforcementActionKind::FacilitySuspended =>
+                matches!(agency.kind, AgencyKind::Nafdac | AgencyKind::EnvironmentalProtection | AgencyKind::PublicHealth | AgencyKind::LabourInspectorate),
+            EnforcementActionKind::Arrest | EnforcementActionKind::ChargeFiled =>
+                agency.kind == AgencyKind::Police,
+            EnforcementActionKind::CaseClosed => true,
+        };
+        if !authorized { return Err(InstitutionError::UnauthorizedAction); }
+        match action.kind {
+            EnforcementActionKind::Arrest if evidence_strength < 500 => return Err(InstitutionError::InsufficientEvidence),
+            EnforcementActionKind::ChargeFiled if evidence_strength < 700 || case.status != CaseStatus::Arrested =>
+                return Err(InstitutionError::InsufficientEvidence),
+            EnforcementActionKind::ProductRecall | EnforcementActionKind::GoodsSeized
+                | EnforcementActionKind::FacilitySuspended | EnforcementActionKind::ComplianceNotice
+                if evidence_strength < 400 => return Err(InstitutionError::InsufficientEvidence),
+            _ => {}
+        }
+        match action.kind {
+            EnforcementActionKind::InvestigationStarted => case.status = CaseStatus::Investigating,
+            EnforcementActionKind::ComplianceNotice => case.status = CaseStatus::NoticeIssued,
+            EnforcementActionKind::Arrest => case.status = CaseStatus::Arrested,
+            EnforcementActionKind::ChargeFiled => case.status = CaseStatus::Charged,
+            EnforcementActionKind::CaseClosed => case.status = CaseStatus::Closed,
+            _ => {}
+        }
+        let event = EnforcementEvent::ActionRecorded { case: case_id, action: action.kind.clone(), tick: action.tick };
+        case.actions.push(action.clone());
+        self.processed_actions.insert(action.action_id, action);
+        Ok(event)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PressureSource { JobLoss, ShiftOverload, WorkplaceHazard, FinancialShock, ViolenceExposure, Bereavement, SocialSupport, Rest }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum WellbeingBand { Stable, Strained, BurnoutRisk, AcuteDistress }
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WellbeingRecord {
+    pub person: PersonId,
+    pub stress_milli: u16,
+    pub exhaustion_milli: u16,
+    pub last_event_tick: u64,
+    pub band: WellbeingBand,
+}
+
+impl WellbeingRecord {
+    pub fn assess(person: PersonId, stress_milli: u16, exhaustion_milli: u16, tick: u64) -> Self {
+        let band = if stress_milli >= 850 || exhaustion_milli >= 900 {
+            WellbeingBand::AcuteDistress
+        } else if stress_milli >= 700 || exhaustion_milli >= 750 {
+            WellbeingBand::BurnoutRisk
+        } else if stress_milli >= 400 || exhaustion_milli >= 500 {
+            WellbeingBand::Strained
+        } else { WellbeingBand::Stable };
+        Self { person, stress_milli, exhaustion_milli, last_event_tick: tick, band }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PressureEvent {
+    pub id: InstitutionEventId,
+    pub person: PersonId,
+    pub source: PressureSource,
+    /// Signed changes: positive increases pressure; negative is explicit relief.
+    pub stress_delta_milli: i16,
+    pub exhaustion_delta_milli: i16,
+    pub tick: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WellbeingEvent {
+    pub event: PressureEvent,
+    pub resulting_record: WellbeingRecord,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WellbeingState {
+    records: BTreeMap<PersonId, WellbeingRecord>,
+    processed: BTreeMap<InstitutionEventId, PressureEvent>,
+}
+
+impl WellbeingState {
+    pub fn record(&self, person: PersonId) -> WellbeingRecord {
+        self.records.get(&person).cloned().unwrap_or_else(|| WellbeingRecord::assess(person, 0, 0, 0))
+    }
+
+    pub fn apply(&mut self, event: PressureEvent) -> Result<WellbeingEvent, InstitutionError> {
+        if event.stress_delta_milli.unsigned_abs() > 1_000 || event.exhaustion_delta_milli.unsigned_abs() > 1_000 {
+            return Err(InstitutionError::InvalidValue);
+        }
+        if let Some(previous) = self.processed.get(&event.id) {
+            if previous != &event { return Err(InstitutionError::ConflictingEvent); }
+            return Ok(WellbeingEvent { event, resulting_record: self.record(previous.person) });
+        }
+        let old = self.record(event.person);
+        let stress = (i32::from(old.stress_milli) + i32::from(event.stress_delta_milli)).clamp(0, 1_000) as u16;
+        let exhaustion = (i32::from(old.exhaustion_milli) + i32::from(event.exhaustion_delta_milli)).clamp(0, 1_000) as u16;
+        let record = WellbeingRecord::assess(event.person, stress, exhaustion, event.tick.max(old.last_event_tick));
+        self.records.insert(event.person, record.clone());
+        self.processed.insert(event.id, event.clone());
+        Ok(WellbeingEvent { event, resulting_record: record })
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InstitutionState {
+    pub workforce: WorkforceState,
+    pub enforcement: EnforcementState,
+    pub wellbeing: WellbeingState,
+}
+
+impl InstitutionState {
+    /// Applies the employment shock to every person selected by an explicit
+    /// headcount reduction. The caller provides an event-ID range for replay-safe
+    /// wellbeing consequences; no stress or diagnosis is invented elsewhere.
+    pub fn cut_positions(
+        &mut self, employer: EmployerId, role: RoleId, count: u32, reason: &str,
+        tick: u64, first_wellbeing_event_id: InstitutionEventId,
+    ) -> Result<(Vec<WorkforceEvent>, Vec<WellbeingEvent>), InstitutionError> {
+        let workforce_events = self.workforce.cut_positions(employer, role, count, reason, tick)?;
+        let mut wellbeing_events = Vec::with_capacity(workforce_events.len());
+        for (index, event) in workforce_events.iter().enumerate() {
+            let WorkforceEvent::LaidOff { person, .. } = event else { continue; };
+            let id = InstitutionEventId(first_wellbeing_event_id.0.checked_add(index as u64)
+                .ok_or(InstitutionError::ArithmeticOverflow)?);
+            wellbeing_events.push(self.wellbeing.apply(PressureEvent {
+                id, person: *person, source: PressureSource::JobLoss,
+                stress_delta_milli: 180, exhaustion_delta_milli: 80, tick,
+            })?);
+        }
+        Ok((workforce_events, wellbeing_events))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum InstitutionEvent {
+    Workforce(WorkforceEvent),
+    Enforcement(EnforcementEvent),
+    Wellbeing(WellbeingEvent),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn employer() -> Employer {
+        let role = JobRole {
+            id: RoleId(10), title: "Production operator".into(), department: "Manufacturing".into(),
+            funded_positions: 3, active_positions: 0, hourly_wage_minor: 250_000,
+            standard_weekly_minutes: 2_400,
+        };
+        Employer { id: EmployerId(1), name: "Lagos Foods Ltd".into(), status: EmployerStatus::Operating,
+            roles: BTreeMap::from([(role.id, role)]) }
+    }
+
+    #[test]
+    fn shift_capacity_and_clocking_are_explicit_and_time_validated() {
+        let mut state = WorkforceState::default();
+        state.register_employer(employer()).unwrap();
+        state.hire(EmployerId(1), PersonId(1), RoleId(10), 1, 2_400).unwrap();
+        state.hire(EmployerId(1), PersonId(2), RoleId(10), 2, 2_400).unwrap();
+        state.create_shift(WorkShift { id: ShiftId(1), employer: EmployerId(1), role: RoleId(10),
+            starts_at: 100, ends_at: 200, capacity: 1, assigned: BTreeSet::new(), clocked_in: BTreeSet::new() }).unwrap();
+        state.assign_shift(ShiftId(1), PersonId(1)).unwrap();
+        assert_eq!(state.assign_shift(ShiftId(1), PersonId(2)), Err(InstitutionError::ShiftFull));
+        assert_eq!(state.clock_in(ShiftId(1), PersonId(1), 99), Err(InstitutionError::ShiftNotActive));
+        state.clock_in(ShiftId(1), PersonId(1), 100).unwrap();
+        assert!(state.shift(ShiftId(1)).unwrap().clocked_in.contains(&PersonId(1)));
+    }
+
+    #[test]
+    fn layoffs_reduce_funded_positions_and_raise_explicit_distress() {
+        let mut state = InstitutionState::default();
+        state.workforce.register_employer(employer()).unwrap();
+        for person in 1..=3 {
+            state.workforce.hire(EmployerId(1), PersonId(person), RoleId(10), person, 2_400).unwrap();
+        }
+        let (events, wellbeing) = state.cut_positions(EmployerId(1), RoleId(10), 1,
+            "revenue_decline", 500, InstitutionEventId(900)).unwrap();
+        assert!(matches!(events[0], WorkforceEvent::LaidOff { person: PersonId(3), .. }));
+        assert_eq!(state.workforce.employer(EmployerId(1)).unwrap().roles[&RoleId(10)].funded_positions, 2);
+        assert_eq!(state.workforce.employee(PersonId(3)).unwrap().status, EmploymentStatus::LaidOff);
+        assert_eq!(wellbeing[0].resulting_record.stress_milli, 180);
+        assert_eq!(wellbeing[0].resulting_record.exhaustion_milli, 80);
+        assert_eq!(wellbeing[0].resulting_record.band, WellbeingBand::Stable);
+    }
+
+    #[test]
+    fn nafdac_inspection_can_recall_products_but_cannot_arrest() {
+        let mut state = EnforcementState::default();
+        state.register_agency(Agency { id: AgencyId(1), name: "NAFDAC".into(),
+            kind: AgencyKind::Nafdac, jurisdiction: "Nigeria".into() }).unwrap();
+        state.open_case(CaseId(1), AgencyId(1), "Unlicensed medicine distributor", 10).unwrap();
+        state.record_evidence(CaseId(1), CaseEvidence { id: EvidenceId(1), source: "lab_sample_44".into(),
+            description: "Laboratory result indicates contamination".into(), observed_tick: 11, strength_milli: 800 }).unwrap();
+        state.record_action(CaseId(1), EnforcementAction { action_id: InstitutionEventId(1),
+            kind: EnforcementActionKind::ProductRecall, tick: 12, rationale: "Documented contamination risk".into(),
+            authority_reference: Some("regulatory_order_2026_01".into()) }).unwrap();
+        assert_eq!(state.case(CaseId(1)).unwrap().status, CaseStatus::Open);
+        let result = state.record_action(CaseId(1), EnforcementAction { action_id: InstitutionEventId(2),
+            kind: EnforcementActionKind::Arrest, tick: 13, rationale: "Attempted arrest".into(), authority_reference: None });
+        assert_eq!(result, Err(InstitutionError::UnauthorizedAction));
+    }
+
+    #[test]
+    fn police_arrest_and_charge_require_evidence_and_correct_order() {
+        let mut state = EnforcementState::default();
+        state.register_agency(Agency { id: AgencyId(2), name: "Police".into(),
+            kind: AgencyKind::Police, jurisdiction: "Lagos".into() }).unwrap();
+        state.open_case(CaseId(2), AgencyId(2), "Person 22", 1).unwrap();
+        assert_eq!(state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(20),
+            kind: EnforcementActionKind::Arrest, tick: 2, rationale: "No evidence".into(), authority_reference: None }),
+            Err(InstitutionError::InsufficientEvidence));
+        state.record_evidence(CaseId(2), CaseEvidence { id: EvidenceId(2), source: "cctv_9".into(),
+            description: "Authenticated recording".into(), observed_tick: 2, strength_milli: 800 }).unwrap();
+        state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(21),
+            kind: EnforcementActionKind::Arrest, tick: 3, rationale: "Evidence threshold met".into(), authority_reference: Some("warrant_12".into()) }).unwrap();
+        state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(22),
+            kind: EnforcementActionKind::ChargeFiled, tick: 4, rationale: "File reviewed".into(), authority_reference: Some("charge_sheet_1".into()) }).unwrap();
+        assert_eq!(state.case(CaseId(2)).unwrap().status, CaseStatus::Charged);
+    }
+
+    #[test]
+    fn repeated_wellbeing_event_is_idempotent_and_conflicts_are_rejected() {
+        let mut state = WellbeingState::default();
+        let event = PressureEvent { id: InstitutionEventId(1), person: PersonId(7), source: PressureSource::JobLoss,
+            stress_delta_milli: 250, exhaustion_delta_milli: 100, tick: 10 };
+        let first = state.apply(event.clone()).unwrap();
+        assert_eq!(state.apply(event.clone()).unwrap(), first);
+        let mut conflicting = event;
+        conflicting.stress_delta_milli = 300;
+        assert_eq!(state.apply(conflicting), Err(InstitutionError::ConflictingEvent));
+    }
+
+    #[test]
+    fn institutional_state_survives_binary_checkpoint_round_trip() {
+        let mut state = InstitutionState::default();
+        state.workforce.register_employer(employer()).unwrap();
+        let bytes = postcard::to_allocvec(&state).unwrap();
+        let restored: InstitutionState = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(restored, state);
+    }
+}
