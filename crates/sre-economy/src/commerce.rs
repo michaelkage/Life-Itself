@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(economy.ledger.account(AccountId(2)).unwrap().debit_balance, 50_000);
         assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 9);
         assert_eq!(economy.purchase_at_shopfront(TransactionId(47), 7, 10, GoodId(99), 1),
-            Err(CommerceError::UnknownListing));
+            Err(CommerceError::GoodNotSoldHere));
     }
 
     #[test]
