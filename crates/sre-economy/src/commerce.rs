@@ -71,6 +71,14 @@ pub struct RestockReceipt {
     pub remaining_units: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommerceShopfront {
+    pub id: u64,
+    pub world_object_id: u64,
+    pub location_id: u64,
+    pub listings: std::collections::BTreeSet<GoodId>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PurchaseRequest {
     pub transaction: TransactionId,
@@ -98,6 +106,8 @@ pub struct CommerceMarket {
     listings: BTreeMap<GoodId, CommerceListing>,
     purchases: BTreeMap<TransactionId, (PurchaseRequest, SaleReceipt)>,
     restocks: BTreeMap<TransactionId, (RestockRequest, RestockReceipt)>,
+    customer_accounts: BTreeMap<u64, AccountId>,
+    shopfronts: BTreeMap<u64, CommerceShopfront>,
 }
 
 #[derive(Debug, Eq, PartialEq, Error)]
@@ -118,6 +128,12 @@ pub enum CommerceError {
     ConflictingRestock,
     #[error("buyer and seller must be distinct parties and ledger accounts")]
     InvalidPurchase,
+    #[error("customer wallet is not registered")]
+    UnknownCustomer,
+    #[error("shopfront is invalid or already registered")]
+    InvalidShopfront,
+    #[error("good is not sold at this shopfront")]
+    GoodNotSoldHere,
     #[error("numeric arithmetic overflow")]
     ArithmeticOverflow,
     #[error(transparent)]
@@ -135,6 +151,25 @@ impl CommerceMarket {
 
     pub fn purchase_receipt(&self, transaction: TransactionId) -> Option<&SaleReceipt> {
         self.purchases.get(&transaction).map(|(_, receipt)| receipt)
+    }
+
+    pub fn customer_account(&self, customer: u64) -> Option<AccountId> {
+        self.customer_accounts.get(&customer).copied()
+    }
+
+    pub fn shopfront(&self, id: u64) -> Option<&CommerceShopfront> {
+        self.shopfronts.get(&id)
+    }
+
+    pub fn register_shopfront(&mut self, shopfront: CommerceShopfront) -> Result<(), CommerceError> {
+        if shopfront.id == 0 || shopfront.world_object_id == 0 || shopfront.location_id == 0
+            || shopfront.listings.is_empty() || self.shopfronts.contains_key(&shopfront.id)
+            || shopfront.listings.iter().any(|id| !self.listings.contains_key(id))
+        {
+            return Err(CommerceError::InvalidShopfront);
+        }
+        self.shopfronts.insert(shopfront.id, shopfront);
+        Ok(())
     }
 
     pub fn register_listing(&mut self, listing: CommerceListing) -> Result<(), CommerceError> {
@@ -183,6 +218,35 @@ impl CommerceMarket {
 }
 
 impl Economy {
+    /// Associates a customer identity with an authoritative ledger wallet.
+    pub fn register_customer_wallet(&mut self, customer: u64, account: AccountId) -> Result<(), CommerceError> {
+        if customer == 0 || self.ledger.account(account).is_none()
+            || self.commerce.customer_accounts.contains_key(&customer) {
+            return Err(CommerceError::UnknownCustomer);
+        }
+        self.commerce.customer_accounts.insert(customer, account);
+        Ok(())
+    }
+
+    /// Registers a physical shopfront and its explicitly stocked listings.
+    pub fn register_shopfront(&mut self, shopfront: CommerceShopfront) -> Result<(), CommerceError> {
+        self.commerce.register_shopfront(shopfront)
+    }
+
+    /// Settles a purchase using the customer's registered wallet and a listing
+    /// explicitly exposed by the selected shopfront.
+    pub fn purchase_at_shopfront(
+        &mut self, transaction: TransactionId, customer: u64, shopfront: u64,
+        listing: GoodId, units: u64,
+    ) -> Result<SaleReceipt, CommerceError> {
+        let account = self.commerce.customer_account(customer).ok_or(CommerceError::UnknownCustomer)?;
+        let front = self.commerce.shopfront(shopfront).ok_or(CommerceError::InvalidShopfront)?;
+        if !front.listings.contains(&listing) { return Err(CommerceError::GoodNotSoldHere); }
+        self.purchase_good(PurchaseRequest {
+            transaction, buyer: customer, buyer_account: account, listing, units,
+        })
+    }
+
     /// Settles a concrete purchase against the authoritative ledger and stock.
     /// Ledger, inventory, price pressure, and receipt publication are atomic.
     pub fn purchase_good(&mut self, request: PurchaseRequest) -> Result<SaleReceipt, CommerceError> {
@@ -374,6 +438,23 @@ mod tests {
         };
         assert_eq!(economy.purchase_good(request), Err(CommerceError::InvalidPurchase));
         assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().fulfilled_demand_units, 0);
+    }
+
+    #[test]
+    fn customer_wallet_and_shopfront_constrain_autonomous_purchase() {
+        let mut economy = funded_economy();
+        economy.register_customer_wallet(7, AccountId(2)).unwrap();
+        economy.register_shopfront(CommerceShopfront {
+            id: 10, world_object_id: 100, location_id: 20,
+            listings: std::collections::BTreeSet::from([GoodId(1)]),
+        }).unwrap();
+        let receipt = economy.purchase_at_shopfront(TransactionId(46), 7, 10, GoodId(1), 1).unwrap();
+        assert_eq!(receipt.buyer, 7);
+        assert_eq!(receipt.total_minor, 50_000);
+        assert_eq!(economy.ledger.account(AccountId(2)).unwrap().debit_balance, 50_000);
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 9);
+        assert_eq!(economy.purchase_at_shopfront(TransactionId(47), 7, 10, GoodId(99), 1),
+            Err(CommerceError::UnknownListing));
     }
 
     #[test]
