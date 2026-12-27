@@ -749,6 +749,69 @@ mod tests {
     }
 
     #[test]
+    fn npc_can_only_buy_after_physically_inspecting_a_registered_shop() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(7), NpcRecord {
+            id: NpcId(7), household: HouseholdId(7), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(7), status: PresenceStatus::AtLocation, location: LocationId(20),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::from_ticks(1),
+        }).unwrap();
+        let shop_position = WorldPosition { x_mm: 500, y_mm: 0, z_mm: 0 };
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(100), kind: WorldObjectKind::ServicePoint, name: "Corner Shop".into(),
+            location: LocationId(20), position: shop_position, ownership: ObjectOwnership::default(),
+            availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Inspect]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        state.economy.commerce.register_listing(sre_economy::CommerceListing {
+            id: GoodId(5), seller: 1, seller_account: AccountId(1), name: "Drinking Water".into(),
+            currency: CurrencyCode::new("USD").unwrap(), base_unit_price_minor: 100,
+            available_units: 5, max_elasticity_bps: 500, fulfilled_demand_units: 0,
+        }).unwrap();
+        state.economy.register_customer_wallet(7, AccountId(2)).unwrap();
+        state.economy.register_shopfront(sre_economy::CommerceShopfront {
+            id: 10, world_object_id: 100, location_id: 20,
+            listings: BTreeSet::from([GoodId(5)]),
+        }).unwrap();
+
+        state.population.identify_and_approach_object(
+            NpcId(7), shop_position, InteractionCapability::Inspect,
+            sre_population::ActivityPurpose::Personal("inspect shop stock".into()),
+            SimInstant::from_ticks(1),
+        ).unwrap();
+        state.population.start_reserved_object_interaction(
+            NpcId(7), shop_position, 1_000, SimInstant::from_ticks(1),
+        ).unwrap();
+        state.population.advance_object_interaction(
+            NpcId(7), SimInstant::from_ticks(2), 1_000,
+        ).unwrap();
+        state.population.complete_object_interaction(NpcId(7), SimInstant::from_ticks(2)).unwrap();
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(7), status: PresenceStatus::AtLocation, location: LocationId(20),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::from_ticks(2),
+        }).unwrap();
+
+        let mut runtime = SimulationRuntime::new(state, SimInstant::from_ticks(2));
+        let (commit, sale) = runtime.execute_npc_shop_purchase(
+            SimInstant::from_ticks(3), NpcId(7), 10, GoodId(5), 2, TransactionId(903),
+        ).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert_eq!(sale.receipt.buyer, 7);
+        assert_eq!(sale.receipt.total_minor, 200);
+        assert_eq!(sale.receipt.remaining_units, 3);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(2)).unwrap().debit_balance, -200);
+        assert!(matches!(
+            &runtime.journal().records()[0].payload,
+            SimulationEvent::CommerceSale(event) if event == &sale
+        ));
+    }
+
+    #[test]
     fn following_an_npc_exposes_real_acute_distress_signals() {
         let mut state = funded_state();
         state.population.npcs.insert(NpcId(900), NpcRecord {
