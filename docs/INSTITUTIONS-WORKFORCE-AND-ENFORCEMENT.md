@@ -5,6 +5,28 @@ population and economy state. The sre-institutions crate is engine-independent
 and serializable; SimulationState persists it and SimulationEvent::Institution
 provides the journal envelope for explicit transitions.
 
+## Inventory-backed commerce
+
+The economy now owns a serializable commerce market alongside its shared ledger.
+A listing identifies its seller, seller treasury account, good, currency, base
+price, available stock and bounded price elasticity. A purchase is a concrete
+buyer command: it validates stock and account currencies, posts the balanced
+ledger transaction, decrements inventory, updates demand pressure and stores a
+sale receipt as one staged state transition.
+
+A transaction ID can be replayed with the same purchase request and returns the
+original receipt without charging the buyer or consuming stock twice. Reusing
+that ID for different purchase details is rejected. Failed or underfunded
+settlements leave both the ledger and inventory unchanged.
+
+Prices are deterministic. The scarcity premium is calculated from fulfilled
+demand relative to remaining stock and a listing's configured maximum
+elasticity. Explicit restocking increases supply and reduces that pressure.
+The engine does not invent buyers, sales, production, deliveries or market
+shocks; those enter through observed or explicitly simulated events. Production,
+supplier networks, customer choice and household shopping goals remain future
+integrations.
+
 ## Workforce and employers
 
 - Employers own departments/roles, funded positions, current headcount, cash
