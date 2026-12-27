@@ -207,12 +207,51 @@ struct OngoingEvent {
     bool resolved{false};
 };
 
+enum class InvestigationCaseStatus : std::uint8_t { Open, Closed };
+enum class InvestigationJournalKind : std::uint8_t {
+    Opened, Assigned, EvidenceCollected, SuspectIdentified, Closed
+};
+
+struct InvestigationEvidence {
+    std::string root_evidence_id{};
+    EntityId source_holder_id{};
+    EntityId collected_by_id{};
+    std::int64_t collected_tick{0};
+    double confidence{0.0};
+};
+
+struct InvestigationJournalEntry {
+    std::uint64_t sequence{0};
+    InvestigationJournalKind kind{InvestigationJournalKind::Opened};
+    std::int64_t tick{0};
+    EntityId actor_id{};
+    EntityId subject_id{};
+    std::string evidence_root_id{};
+    std::string reason{};
+    std::string entry_id{};
+    double confidence{0.0};
+};
+
+struct InvestigationCase {
+    std::string case_id{}; // Authoritative OngoingEvent::event_id.
+    EntityId actor_id{};
+    EntityId investigator_id{};
+    EntityId suspect_id{};
+    InvestigationCaseStatus status{InvestigationCaseStatus::Open};
+    std::int64_t opened_tick{0};
+    std::int64_t closed_tick{-1};
+    std::string closure_reason{};
+    std::vector<InvestigationEvidence> evidence{};
+    std::vector<InvestigationJournalEntry> journal{};
+};
+
 struct WorldState {
     std::vector<NPC> npcs{};
     std::vector<District> districts{};
     std::vector<OngoingEvent> ongoing_events{};
     std::vector<Business> businesses{};
     std::vector<HousingUnit> housing_units{};
+    std::vector<InvestigationCase> investigation_cases{};
 };
 
 } // namespace simreality
