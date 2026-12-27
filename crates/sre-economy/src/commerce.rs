@@ -57,6 +57,21 @@ impl CommerceListing {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RestockRequest {
+    pub event: TransactionId,
+    pub listing: GoodId,
+    pub units: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RestockReceipt {
+    pub event: TransactionId,
+    pub listing: GoodId,
+    pub units: u64,
+    pub remaining_units: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PurchaseRequest {
     pub transaction: TransactionId,
     pub buyer: u64,
@@ -82,6 +97,7 @@ pub struct SaleReceipt {
 pub struct CommerceMarket {
     listings: BTreeMap<GoodId, CommerceListing>,
     purchases: BTreeMap<TransactionId, (PurchaseRequest, SaleReceipt)>,
+    restocks: BTreeMap<TransactionId, (RestockRequest, RestockReceipt)>,
 }
 
 #[derive(Debug, Eq, PartialEq, Error)]
@@ -98,6 +114,8 @@ pub enum CommerceError {
     InsufficientStock,
     #[error("transaction identifier was reused with different purchase details")]
     ConflictingPurchase,
+    #[error("restock event identifier was reused with different details")]
+    ConflictingRestock,
     #[error("buyer and seller must be distinct parties and ledger accounts")]
     InvalidPurchase,
     #[error("numeric arithmetic overflow")]
@@ -133,16 +151,34 @@ impl CommerceMarket {
         Ok(())
     }
 
+    pub fn restock_receipt(&self, event: TransactionId) -> Option<&RestockReceipt> {
+        self.restocks.get(&event).map(|(_, receipt)| receipt)
+    }
+
     /// Adds real inventory supplied by a production, delivery, or restock event.
-    /// New supply dilutes accumulated demand pressure without erasing sales history.
-    pub fn restock(&mut self, id: GoodId, units: u64) -> Result<(), CommerceError> {
-        if units == 0 {
+    /// The event identity makes supply changes replay-safe.
+    pub fn restock(&mut self, request: RestockRequest) -> Result<RestockReceipt, CommerceError> {
+        if request.units == 0 {
             return Err(CommerceError::ZeroQuantity);
         }
-        let listing = self.listings.get_mut(&id).ok_or(CommerceError::UnknownListing)?;
+        if let Some((previous, receipt)) = self.restocks.get(&request.event) {
+            return if previous == &request {
+                Ok(receipt.clone())
+            } else {
+                Err(CommerceError::ConflictingRestock)
+            };
+        }
+        let listing = self.listings.get_mut(&request.listing).ok_or(CommerceError::UnknownListing)?;
         listing.available_units = listing.available_units
-            .checked_add(units).ok_or(CommerceError::ArithmeticOverflow)?;
-        Ok(())
+            .checked_add(request.units).ok_or(CommerceError::ArithmeticOverflow)?;
+        let receipt = RestockReceipt {
+            event: request.event,
+            listing: request.listing,
+            units: request.units,
+            remaining_units: listing.available_units,
+        };
+        self.restocks.insert(request.event, (request, receipt.clone()));
+        Ok(receipt)
     }
 }
 
@@ -291,7 +327,7 @@ mod tests {
         }).unwrap();
         let scarce = economy.commerce.listing(GoodId(1)).unwrap().unit_price_minor().unwrap();
         assert!(scarce > before);
-        economy.commerce.restock(GoodId(1), 20).unwrap();
+        economy.commerce.restock(RestockRequest { event: TransactionId(44), listing: GoodId(1), units: 20 }).unwrap();
         let replenished = economy.commerce.listing(GoodId(1)).unwrap().unit_price_minor().unwrap();
         assert!(replenished < scarce);
     }
@@ -338,6 +374,18 @@ mod tests {
         };
         assert_eq!(economy.purchase_good(request), Err(CommerceError::InvalidPurchase));
         assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().fulfilled_demand_units, 0);
+    }
+
+    #[test]
+    fn restock_events_are_replay_safe() {
+        let mut economy = funded_economy();
+        let request = RestockRequest { event: TransactionId(45), listing: GoodId(1), units: 5 };
+        let first = economy.commerce.restock(request).unwrap();
+        assert_eq!(economy.commerce.restock(request).unwrap(), first);
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 15);
+        let conflicting = RestockRequest { units: 10, ..request };
+        assert_eq!(economy.commerce.restock(conflicting), Err(CommerceError::ConflictingRestock));
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 15);
     }
 
     #[test]
