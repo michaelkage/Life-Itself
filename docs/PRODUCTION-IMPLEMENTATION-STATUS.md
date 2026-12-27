@@ -20,6 +20,7 @@ This document distinguishes existing engine capability from application and runt
 - Added witness-specific deferred event-memory requests: events remain eligible until each due witness has received their memory, including replay persistence and migration from the previous tick-replay schema.
 - Added atomic netted economic transfer batches, all-or-nothing household action-obligation creation, and all-or-nothing due household settlement batches.
 - Visual design tokens and responsive layout.
+- Added the Rust sre-institutions domain crate and simulation checkpoint integration: employer roles and funded headcount, shifts and attendance, period revenue/payroll settlement with deterministic layoffs, agency-specific police/NAFDAC/regulator actions, evidence-gated enforcement cases, and replay-safe wellbeing pressure consequences.
 
 ## Existing engine capability on the base branch
 
@@ -37,9 +38,9 @@ The following remain substantive engineering projects, not completed features:
 6. Complete birth-to-death generational simulation.
 7. Autonomous family and social-network lifecycle integration.
 8. A fully closed NPC goal-to-action-to-consequence feedback loop across all action types, inventory, purchases, consumption and household lifecycle.
-9. Production economy, labor, businesses and markets (the current foundation is explicit double-entry transfers, household obligations and owner-scoped inventory movements, not a complete market/pricing/employment simulation).
+9. Full production economy, labor markets and businesses (partial Rust foundation now includes employer revenue/payroll settlement, funded headcount, shifts and deterministic layoffs; business formation, supply chains, pricing, taxation and broad market dynamics remain outstanding).
 10. Housing, property, infrastructure and urban development.
-11. Fully integrated law, government, elections, budgets and public accountability.
+11. Fully integrated law, government, courts, elections, budgets and public accountability (partial Rust foundation now includes typed police/regulator agencies and evidence-gated case actions, including NAFDAC product recalls and facility suspension).
 12. Emergent world-event generation and propagation.
 13. Unreal Engine subsystem, worker, synchronization and command adapter.
 14. Unreal NPC presentation, navigation, animation, interaction and crowd behavior.
