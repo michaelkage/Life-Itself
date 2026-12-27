@@ -1117,7 +1117,7 @@ mod tests {
         }).unwrap();
         let mut catalog = ActionCatalog::default();
         catalog.bind_goal_object_target("collect", InteractionCapability::Take).unwrap();
-        catalog.bind_object_need_effects(InteractionCapability::Take, vec![
+        catalog.bind_object_need_effects(WorldObjectId(810), vec![
             NeedEffect { need: NeedKind::Hunger, delta_milli: -200 },
         ]).unwrap();
         let positions = BTreeMap::from([(NpcId(81), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
