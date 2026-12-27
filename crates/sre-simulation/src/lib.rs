@@ -1186,8 +1186,10 @@ mod tests {
         assert_eq!(npc.goals.iter().count(), 2, "below-threshold needs must not create goals");
         let selected = event.goal_choices.iter().find(|(owner, _)| *owner == NpcId(502)).unwrap().1;
         assert_eq!(npc.goals.get(selected.goal_id).unwrap().category, "drink");
-        assert_eq!(npc.goals.get(GoalId(1)).unwrap().priority_milli, 350);
-        assert_eq!(npc.goals.get(GoalId(2)).unwrap().priority_milli, 810);
+        let drink = npc.goals.iter().find(|goal| goal.category == "drink").unwrap();
+        let eat = npc.goals.iter().find(|goal| goal.category == "eat").unwrap();
+        assert_eq!(drink.priority_milli, 810);
+        assert_eq!(eat.priority_milli, 350);
     }
 
     #[test]
