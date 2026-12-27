@@ -514,7 +514,7 @@ impl SimulationRuntime {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Error)]
+#[derive(Debug, Eq, PartialEq, Error)]
 pub enum CommerceTickError {
     #[error("commerce transaction ID exceeds the journal event ID range")]
     TransactionIdOutOfRange,
