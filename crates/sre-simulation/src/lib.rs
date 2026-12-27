@@ -11,7 +11,7 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
+use sre_economy::{ApplyOutcome, CommerceError, Economy, LedgerTransaction, PurchaseRequest, SaleReceipt, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{InstitutionEvent, InstitutionState, PersonId, WellbeingBehaviorSignal};
 use thiserror::Error;
@@ -51,6 +51,7 @@ pub enum SimulationEvent {
     World(WorldEvent),
     Institution(InstitutionEvent),
     PopulationTick(Box<PopulationTickEvent>),
+    CommerceSale(CommerceSaleEvent),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,6 +67,12 @@ pub struct PopulationTickEvent {
     pub social_trust_updates: Vec<SocialTrustState>,
     pub action_events: Vec<ActionEvent>,
     pub object_events: Vec<WorldObjectEvent>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommerceSaleEvent {
+    pub receipt: SaleReceipt,
+    pub transaction: LedgerTransaction,
 }
 
 pub struct PopulationTickOptions<'a> {
@@ -146,6 +153,38 @@ impl SimulationRuntime {
         let population = state.population.follow_npc(owner, observed_at, recent_limit)?;
         let wellbeing = state.institutions.wellbeing.behavior_signal(PersonId(owner.0));
         Some(NpcInstitutionObservation { population, wellbeing })
+    }
+
+    /// Settles a concrete market purchase inside the same atomic tick and
+    /// journals both its ledger postings and immutable sale receipt.
+    /// A settled transaction cannot be emitted as a second sale event.
+    pub fn execute_commerce_purchase(
+        &mut self,
+        target_tick: SimInstant,
+        request: PurchaseRequest,
+    ) -> Result<(TickCommit, CommerceSaleEvent), AtomicTickError<CommerceTickError>> {
+        if request.transaction.0 >= (1_u64 << 62) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        if self.runtime.state().economy.commerce.purchase_receipt(request.transaction).is_some() {
+            return Err(AtomicTickError::Stage(CommerceTickError::AlreadySettled));
+        }
+        let mut committed_sale = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let receipt = state.economy.purchase_good(request)
+                .map_err(CommerceTickError::from)?;
+            let transaction = state.economy.ledger.transaction(request.transaction)
+                .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
+            let sale = CommerceSaleEvent { receipt, transaction };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 62) | request.transaction.0),
+                order: event_order(target_tick, 20, sre_core::EntityId::new(request.buyer), 0),
+                payload: SimulationEvent::CommerceSale(sale.clone()),
+            });
+            committed_sale = Some(sale);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed_sale.expect("successful commerce tick must publish its sale")))
     }
 
     pub fn tick(&self) -> SimInstant { self.runtime.tick() }
@@ -475,6 +514,18 @@ impl SimulationRuntime {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum CommerceTickError {
+    #[error("commerce transaction ID exceeds the journal event ID range")]
+    TransactionIdOutOfRange,
+    #[error("commerce transaction has already been committed to the simulation journal")]
+    AlreadySettled,
+    #[error("commerce ledger transaction was not produced")]
+    MissingLedgerTransaction,
+    #[error(transparent)]
+    Commerce(#[from] CommerceError),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum SimulationRestoreError {
     #[error(transparent)]
@@ -520,6 +571,40 @@ mod tests {
             hunger_permille: 900, energy_permille: 800, last_advanced_tick: 0,
         });
         state
+    }
+
+    #[test]
+    fn commerce_purchase_commits_ledger_stock_and_receipt_to_one_tick() {
+        let mut state = funded_state();
+        state.economy.commerce.register_listing(sre_economy::CommerceListing {
+            id: sre_economy::GoodId(1), seller: 1, seller_account: AccountId(1),
+            name: "Water".into(), currency: CurrencyCode::new("USD").unwrap(),
+            base_unit_price_minor: 100, available_units: 10, max_elasticity_bps: 1_000,
+            fulfilled_demand_units: 0,
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let request = PurchaseRequest {
+            transaction: TransactionId(901), buyer: 2, buyer_account: AccountId(2),
+            listing: sre_economy::GoodId(1), units: 2,
+        };
+        let (commit, sale) = runtime.execute_commerce_purchase(SimInstant::from_ticks(1), request).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert_eq!(sale.receipt.total_minor, 200);
+        assert_eq!(sale.receipt.remaining_units, 8);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(1)).unwrap().debit_balance, 10_200);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(2)).unwrap().debit_balance, -200);
+        assert_eq!(runtime.journal().records().len(), 1);
+        assert!(matches!(
+            &runtime.journal().records()[0].payload,
+            SimulationEvent::CommerceSale(event) if event == &sale
+        ));
+        let before = runtime.state().clone();
+        assert_eq!(
+            runtime.execute_commerce_purchase(SimInstant::from_ticks(2), request),
+            Err(AtomicTickError::Stage(CommerceTickError::AlreadySettled))
+        );
+        assert_eq!(runtime.state(), &before);
+        assert_eq!(runtime.tick(), SimInstant::from_ticks(1));
     }
 
     #[test]
