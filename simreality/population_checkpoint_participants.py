@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import json
+from collections.abc import MutableMapping
 from typing import Mapping
 
 from .model import NPC
@@ -64,7 +65,7 @@ def _npc_memory_from(payload):
 
 
 def build_population_transaction_participants(
-    npcs: Mapping[str, NPC],
+    npcs: MutableMapping[str, NPC],
     tick_coordinator,
     routine_book,
     routine_ledger,
@@ -83,14 +84,16 @@ def build_population_transaction_participants(
 ) -> tuple[TransactionParticipant, ...]:
     """Build complete participants for the supplied live population loop.
 
-    The returned callbacks capture the supplied roster by reference. Keep that
-    mapping and its NPC instances alive for the coordinator's lifetime.
+    The returned callbacks capture the supplied mutable roster by reference.
+    Keep that mapping alive for the coordinator's lifetime; NPC instances that
+    survive a restore retain identity, while births and retirements reconcile
+    membership from the durable checkpoint.
     """
     from .simulation_tick import SimulationTickCoordinator
     from .routines import RoutineBook
     from .routine_execution import RoutineExecutionLedger
-    if not isinstance(npcs, Mapping) or any(not isinstance(npc, NPC) or npc_id != npc.entity_id for npc_id, npc in npcs.items()):
-        raise TypeError("npcs must map entity IDs to matching NPC instances")
+    if not isinstance(npcs, MutableMapping) or any(not isinstance(npc, NPC) or npc_id != npc.entity_id for npc_id, npc in npcs.items()):
+        raise TypeError("npcs must be a mutable mapping of entity IDs to matching NPC instances")
     if not isinstance(tick_coordinator, SimulationTickCoordinator):
         raise TypeError("tick_coordinator must be a SimulationTickCoordinator")
     if not isinstance(routine_book, RoutineBook) or not isinstance(routine_ledger, RoutineExecutionLedger):
@@ -133,22 +136,12 @@ def build_population_transaction_participants(
     def add(name, capture, restore):
         participants.append(TransactionParticipant(name, capture, restore))
 
-    # NPC state: mutate existing NPC instances and their memory lists in place.
+    # NPC membership and state are one checkpointed participant. Survivors
+    # retain object identity; births are rehydrated and retirements are removed.
     def capture_npcs():
         return NPCCollectionSnapshot.capture(tuple(npcs.values())).to_json()
     def restore_npcs(payload):
-        snapshot = NPCCollectionSnapshot.from_json(payload)
-        restored = snapshot.restore()
-        if set(restored) != set(npcs):
-            raise ValueError("NPC roster changed across a durable tick; restore requires the same roster")
-        for npc_id, saved in restored.items():
-            live = npcs[npc_id]
-            live.age_band = saved.age_band
-            live.moral_shackle = saved.moral_shackle
-            live.desperation_index = saved.desperation_index
-            live.trauma_level = saved.trauma_level
-            live.personal_stress = saved.personal_stress
-            live.memories[:] = saved.memories
+        NPCCollectionSnapshot.from_json(payload).restore_into(npcs)
     add("npcs", capture_npcs, restore_npcs)
 
     events = tick_coordinator.events
