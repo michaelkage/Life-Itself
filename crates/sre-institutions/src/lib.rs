@@ -469,7 +469,7 @@ impl EnforcementState {
     pub fn open_case(
         &mut self, id: CaseId, agency_id: AgencyId, subject: impl Into<String>, tick: u64,
     ) -> Result<EnforcementEvent, InstitutionError> {
-        let agency = self.agencies.get(&agency_id).ok_or(InstitutionError::UnknownEntity)?;
+        if !self.agencies.contains_key(&agency_id) { return Err(InstitutionError::UnknownEntity); }
         let subject = subject.into();
         if subject.trim().is_empty() { return Err(InstitutionError::InvalidValue); }
         if self.cases.contains_key(&id) { return Err(InstitutionError::DuplicateId); }
