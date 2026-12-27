@@ -13,10 +13,10 @@ use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
 use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
-use sre_institutions::{InstitutionEvent, InstitutionState};
+use sre_institutions::{InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, PressureEvent, PressureSource, WellbeingBehaviorSignal};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition};
+use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -98,6 +98,12 @@ impl<'a> PopulationTickOptions<'a> {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NpcInstitutionObservation {
+    pub population: NpcFollowSnapshot,
+    pub wellbeing: WellbeingBehaviorSignal,
+}
+
 pub struct SimulationRuntime {
     runtime: AtomicTickRuntime<SimulationState, SimulationEvent>,
 }
@@ -129,6 +135,19 @@ impl SimulationRuntime {
     }
 
     pub fn state(&self) -> &SimulationState { self.runtime.state() }
+
+    /// Combines the real population follow snapshot with the person's current
+    /// institutional wellbeing signals. Person/NPC IDs share the simulation's
+    /// stable entity number; no camera-side distress is fabricated.
+    pub fn follow_npc_with_institutions(
+        &self, owner: NpcId, observed_at: SimInstant, recent_limit: usize,
+    ) -> Option<NpcInstitutionObservation> {
+        let state = self.runtime.state();
+        let population = state.population.follow_npc(owner, observed_at, recent_limit)?;
+        let wellbeing = state.institutions.wellbeing.behavior_signal(PersonId(owner.0));
+        Some(NpcInstitutionObservation { population, wellbeing })
+    }
+
     pub fn tick(&self) -> SimInstant { self.runtime.tick() }
     pub fn revision(&self) -> u64 { self.runtime.revision() }
     pub fn journal(&self) -> &EventJournal<SimulationEvent> { self.runtime.journal() }
@@ -500,6 +519,26 @@ mod tests {
             hunger_permille: 900, energy_permille: 800, last_advanced_tick: 0,
         });
         state
+    }
+
+    #[test]
+    fn following_an_npc_exposes_real_acute_distress_signals() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(900), NpcRecord {
+            id: NpcId(900), household: HouseholdId(900), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.institutions.wellbeing.apply(PressureEvent {
+            id: InstitutionEventId(90), person: PersonId(900), source: PressureSource::ViolenceExposure,
+            stress_delta_milli: 900, exhaustion_delta_milli: 950, tick: 12,
+        }).unwrap();
+        let runtime = SimulationRuntime::new(state, SimInstant::from_ticks(12));
+        let followed = runtime.follow_npc_with_institutions(NpcId(900), SimInstant::from_ticks(12), 10).unwrap();
+        assert_eq!(followed.population.owner, NpcId(900));
+        assert!(followed.wellbeing.acute_distress);
+        assert_eq!(followed.wellbeing.attention_disruption_milli, 932);
+        assert_eq!(followed.wellbeing.work_reliability_penalty_milli, 935);
     }
 
     #[test]
