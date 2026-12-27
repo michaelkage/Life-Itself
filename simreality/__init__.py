@@ -1058,6 +1058,58 @@ __all__ += ["build_population_transaction_participants"]
 from .information import ClaimResult, InformationClaim, InformationKind, InformationLedger, InvestigationEntry, InvestigationGroup
 __all__ += ["ClaimResult", "InformationClaim", "InformationKind", "InformationLedger", "InvestigationEntry", "InvestigationGroup"]
 
+# Durable campaign-scoped runtime command acceptance and worker leases.
+from .runtime_command_queue import (
+    CommandAcknowledgement,
+    CommandRecord,
+    Forbidden,
+    IdempotencyConflict,
+    LeasedCommand,
+    LeaseLost,
+    NotFound,
+    QueueError,
+    RevisionConflict,
+    SQLiteCommandQueue,
+    validate_command,
+)
+__all__ += [
+    "CommandAcknowledgement", "CommandRecord", "Forbidden",
+    "IdempotencyConflict", "LeasedCommand", "LeaseLost", "NotFound",
+    "QueueError", "RevisionConflict", "SQLiteCommandQueue", "validate_command",
+]
+
+
+# Authenticated campaign HTTP transport and durable command execution worker.
+from .http_api import RuntimeSession, SimulationHttpApplication
+from .runtime_worker import (
+    CommandExecution, CommandExecutionError, PopulationLoopCommandExecutor,
+    PopulationTickInputs, SimulationClockDriver, SimulationCommandWorker,
+)
+from .runtime_command_queue import (
+    CommandAcknowledgement, CommandRecord, Forbidden, IdempotencyConflict,
+    LeaseLost, LeasedCommand, NotFound, QueueError, RevisionConflict,
+    SQLiteCommandQueue, validate_command,
+)
+__all__ += [
+    "RuntimeSession", "SimulationHttpApplication",
+    "CommandExecution", "CommandExecutionError", "PopulationLoopCommandExecutor",
+    "PopulationTickInputs", "SimulationClockDriver", "SimulationCommandWorker",
+    "CommandAcknowledgement", "CommandRecord", "Forbidden", "IdempotencyConflict",
+    "LeaseLost", "LeasedCommand", "NotFound", "QueueError", "RevisionConflict",
+    "SQLiteCommandQueue", "validate_command",
+]
+
+
+# Deterministic NPC birth and retirement operations for whole-tick transactions.
+from .npc_lifecycle import (
+    NPCBirth, NPCRetirement, NPCRosterTransition,
+    NPCRosterTransitionResult, apply_npc_roster_transition,
+)
+__all__ += [
+    "NPCBirth", "NPCRetirement", "NPCRosterTransition",
+    "NPCRosterTransitionResult", "apply_npc_roster_transition",
+]
+
 
 # Append-only incident case ownership, evidence collection, suspect identification, and closure.
 from .investigations import (

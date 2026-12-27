@@ -86,7 +86,10 @@ class PopulationTickTransactionTests(unittest.TestCase):
                 (self.participant("world", restarted_state),),
             )
             self.assertEqual(restarted_state, live)
-            replay = restarted.execute(9, {"tick": 9, "event": "wage"}, apply_once)
+            def must_not_reexecute():
+                raise AssertionError("committed replay must return its durable result without running simulation code")
+
+            replay = restarted.execute(9, {"tick": 9, "event": "wage"}, must_not_reexecute)
             self.assertEqual(replay, result)
             self.assertEqual(restarted_state["events"], [9])
             self.assertEqual(restarted_state["balances"]["household"], 75)
