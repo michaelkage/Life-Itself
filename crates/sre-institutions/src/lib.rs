@@ -569,6 +569,31 @@ impl WellbeingRecord {
         } else { WellbeingBand::Stable };
         Self { person, stress_milli, exhaustion_milli, last_event_tick: tick, band }
     }
+
+    /// Bounded planning signals for downstream NPC decision systems. These are
+    /// behavioural pressures, not clinical diagnoses or forced action choices.
+    pub fn behavior_signal(&self) -> WellbeingBehaviorSignal {
+        let stress = u32::from(self.stress_milli);
+        let exhaustion = u32::from(self.exhaustion_milli);
+        WellbeingBehaviorSignal {
+            person: self.person,
+            sampled_tick: self.last_event_tick,
+            attention_disruption_milli: ((stress * 35 + exhaustion * 65) / 100) as u16,
+            social_withdrawal_milli: ((stress * 80 + exhaustion * 20) / 100) as u16,
+            work_reliability_penalty_milli: ((stress * 30 + exhaustion * 70) / 100) as u16,
+            acute_distress: self.band == WellbeingBand::AcuteDistress,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WellbeingBehaviorSignal {
+    pub person: PersonId,
+    pub sampled_tick: u64,
+    pub attention_disruption_milli: u16,
+    pub social_withdrawal_milli: u16,
+    pub work_reliability_penalty_milli: u16,
+    pub acute_distress: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -599,6 +624,10 @@ impl WellbeingState {
         self.records.get(&person).cloned().unwrap_or_else(|| WellbeingRecord::assess(person, 0, 0, 0))
     }
 
+    pub fn behavior_signal(&self, person: PersonId) -> WellbeingBehaviorSignal {
+        self.record(person).behavior_signal()
+    }
+
     pub fn apply(&mut self, event: PressureEvent) -> Result<WellbeingEvent, InstitutionError> {
         if event.stress_delta_milli.unsigned_abs() > 1_000 || event.exhaustion_delta_milli.unsigned_abs() > 1_000 {
             return Err(InstitutionError::InvalidValue);
@@ -608,6 +637,7 @@ impl WellbeingState {
             return Ok(WellbeingEvent { event, resulting_record: self.record(previous.person) });
         }
         let old = self.record(event.person);
+        if event.tick < old.last_event_tick { return Err(InstitutionError::InvalidTransition); }
         let stress = (i32::from(old.stress_milli) + i32::from(event.stress_delta_milli)).clamp(0, 1_000) as u16;
         let exhaustion = (i32::from(old.exhaustion_milli) + i32::from(event.exhaustion_delta_milli)).clamp(0, 1_000) as u16;
         let record = WellbeingRecord::assess(event.person, stress, exhaustion, event.tick.max(old.last_event_tick));
@@ -778,6 +808,21 @@ mod tests {
         state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(22),
             kind: EnforcementActionKind::ChargeFiled, tick: 4, rationale: "File reviewed".into(), authority_reference: Some("charge_sheet_1".into()) }).unwrap();
         assert_eq!(state.case(CaseId(2)).unwrap().status, CaseStatus::Charged);
+    }
+
+    #[test]
+    fn acute_distress_exposes_bounded_behavioral_pressures_without_diagnosis() {
+        let mut state = WellbeingState::default();
+        for (id, tick) in [(1, 10), (2, 11)] {
+            state.apply(PressureEvent { id: InstitutionEventId(id), person: PersonId(88),
+                source: PressureSource::ViolenceExposure, stress_delta_milli: 500,
+                exhaustion_delta_milli: 450, tick }).unwrap();
+        }
+        let signal = state.behavior_signal(PersonId(88));
+        assert!(signal.acute_distress);
+        assert_eq!(signal.attention_disruption_milli, 965);
+        assert_eq!(signal.social_withdrawal_milli, 1_000);
+        assert_eq!(signal.work_reliability_penalty_milli, 965);
     }
 
     #[test]
