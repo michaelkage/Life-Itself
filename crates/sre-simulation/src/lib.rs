@@ -1087,16 +1087,10 @@ mod tests {
     #[test]
     fn host_position_drives_real_object_arrival_progress_and_inventory_outcome() {
         let mut state = funded_state();
-        let mut goals = GoalBook::default();
-        goals.add(NpcGoal {
-            id: GoalId(81), owner: NpcId(81), category: "collect".into(), priority_milli: 900,
-            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO, deadline_tick: None,
-            progress_milli: 0, confidence_milli: 1_000, dependencies: vec![], related_entities: vec![],
-            status: GoalStatus::Active,
-        }).unwrap();
         state.population.npcs.insert(NpcId(81), NpcRecord {
             id: NpcId(81), household: HouseholdId(81), life_stage: LifeStage::Adult,
-            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
         });
         state.population.initialize_npc_action_state(
             NpcId(81), BTreeSet::new(), BTreeMap::new(),
@@ -1117,6 +1111,9 @@ mod tests {
         }).unwrap();
         let mut catalog = ActionCatalog::default();
         catalog.bind_goal_object_target("collect", InteractionCapability::Take).unwrap();
+        catalog.bind_need_goal("collect", NeedGoalBinding {
+            need: NeedKind::Hunger, threshold_milli: 600, priority_milli: 900,
+        }).unwrap();
         catalog.bind_object_need_effects(WorldObjectId(810), vec![
             NeedEffect { need: NeedKind::Hunger, delta_milli: -200 },
         ]).unwrap();
