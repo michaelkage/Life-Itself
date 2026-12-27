@@ -10,7 +10,7 @@ use thiserror::Error;
 use sre_config::GameplayConfig;
 
 mod commerce;
-pub use commerce::{CommerceError, CommerceListing, CommerceMarket, GoodId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt};
+pub use commerce::{CommerceError, CommerceListing, CommerceMarket, CommerceShopfront, GoodId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
