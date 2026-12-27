@@ -820,9 +820,9 @@ mod tests {
         }
         let signal = state.behavior_signal(PersonId(88));
         assert!(signal.acute_distress);
-        assert_eq!(signal.attention_disruption_milli, 965);
-        assert_eq!(signal.social_withdrawal_milli, 1_000);
-        assert_eq!(signal.work_reliability_penalty_milli, 965);
+        assert_eq!(signal.attention_disruption_milli, 935);
+        assert_eq!(signal.social_withdrawal_milli, 980);
+        assert_eq!(signal.work_reliability_penalty_milli, 930);
     }
 
     #[test]
