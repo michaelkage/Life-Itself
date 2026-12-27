@@ -166,17 +166,36 @@ class HttpRuntimeTests(unittest.TestCase):
             {"commandId": "long-tick", "type": "pause"},
         )
 
+        lease_seconds = 0.5
+        renewal_observed = threading.Event()
+        original_renew = self.queue.renew_lease
+
+        def observe_renewal(lease, *, lease_seconds=30.0):
+            expiry = original_renew(lease, lease_seconds=lease_seconds)
+            renewal_observed.set()
+            return expiry
+
+        self.queue.renew_lease = observe_renewal
+
         def slow_execute(campaign_id, revision, snapshot, command):
-            time.sleep(0.2)
+            time.sleep(1.5)
             updated = dict(snapshot, revision=revision + 1)
             return CommandExecution(updated, {"completed": True})
 
         worker = SimulationCommandWorker(
-            self.queue, "slow-worker", slow_execute, lease_seconds=0.06,
+            self.queue, "slow-worker", slow_execute, lease_seconds=lease_seconds,
         )
+        started = time.monotonic()
         thread = threading.Thread(target=worker.process_one)
         thread.start()
-        time.sleep(0.12)
+
+        # Observe an actual successful renewal, then wait beyond the original
+        # lease deadline while the engine is deliberately still executing.
+        self.assertTrue(renewal_observed.wait(timeout=1.0))
+        remaining = lease_seconds + 0.05 - (time.monotonic() - started)
+        if remaining > 0:
+            time.sleep(remaining)
+
         self.assertIsNone(self.queue.claim_next("competing-worker"))
         thread.join(timeout=2)
         self.assertFalse(thread.is_alive())
