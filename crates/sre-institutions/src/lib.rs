@@ -882,17 +882,20 @@ mod tests {
         state.register_agency(Agency { id: AgencyId(2), name: "Police".into(),
             kind: AgencyKind::Police, jurisdiction: "Lagos".into() }).unwrap();
         state.open_case(CaseId(2), AgencyId(2), "Person 22", 1).unwrap();
-        assert_eq!(state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(20),
-            kind: EnforcementActionKind::Arrest, tick: 2, rationale: "No evidence".into(), authority_reference: None }),
-            Err(InstitutionError::InsufficientEvidence));
-        state.record_evidence(CaseId(2), CaseEvidence { id: EvidenceId(2), source: "cctv_9".into(),
-            description: "Authenticated recording".into(), observed_tick: 2, strength_milli: 800 }).unwrap();
+        assert_eq!(state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(19),
+            kind: EnforcementActionKind::Arrest, tick: 2, rationale: "No investigation".into(), authority_reference: None }),
+            Err(InstitutionError::InvalidTransition));
         state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(20),
             kind: EnforcementActionKind::InvestigationStarted, tick: 2, rationale: "Report assigned for investigation".into(), authority_reference: None }).unwrap();
-        state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(21),
-            kind: EnforcementActionKind::Arrest, tick: 3, rationale: "Evidence threshold met".into(), authority_reference: Some("warrant_12".into()) }).unwrap();
+        assert_eq!(state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(21),
+            kind: EnforcementActionKind::Arrest, tick: 3, rationale: "No evidence yet".into(), authority_reference: None }),
+            Err(InstitutionError::InsufficientEvidence));
+        state.record_evidence(CaseId(2), CaseEvidence { id: EvidenceId(2), source: "cctv_9".into(),
+            description: "Authenticated recording".into(), observed_tick: 3, strength_milli: 800 }).unwrap();
         state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(22),
-            kind: EnforcementActionKind::ChargeFiled, tick: 4, rationale: "File reviewed".into(), authority_reference: Some("charge_sheet_1".into()) }).unwrap();
+            kind: EnforcementActionKind::Arrest, tick: 4, rationale: "Evidence threshold met".into(), authority_reference: Some("warrant_12".into()) }).unwrap();
+        state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(23),
+            kind: EnforcementActionKind::ChargeFiled, tick: 5, rationale: "File reviewed".into(), authority_reference: Some("charge_sheet_1".into()) }).unwrap();
         assert_eq!(state.case(CaseId(2)).unwrap().status, CaseStatus::Charged);
     }
 
