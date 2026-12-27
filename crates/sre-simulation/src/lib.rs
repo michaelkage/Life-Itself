@@ -16,7 +16,7 @@ use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{InstitutionEvent, InstitutionState, PersonId, WellbeingBehaviorSignal};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
+use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, PresenceStatus, InteractionCapability, WorldObjectId, WorldObjectKind, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -213,12 +213,13 @@ impl SimulationRuntime {
             return Err(AtomicTickError::Stage(CommerceTickError::AlreadySettled));
         }
         let state = self.runtime.state();
-        let shopfront = state.economy.commerce.shopfront(shopfront_id)
+        let (shop_object_id, shop_location_id) = state.economy.commerce.shopfront(shopfront_id)
+            .map(|front| (front.world_object_id, front.location_id))
             .ok_or(AtomicTickError::Stage(CommerceTickError::Commerce(CommerceError::InvalidShopfront)))?;
-        let object = state.population.objects.get(sre_population::WorldObjectId(shopfront.world_object_id))
+        let object = state.population.objects.get(WorldObjectId(shop_object_id))
             .ok_or(AtomicTickError::Stage(CommerceTickError::ShopfrontObjectMissing))?;
-        if object.kind != sre_population::WorldObjectKind::ServicePoint
-            || object.location.0 != shopfront.location_id
+        if object.kind != WorldObjectKind::ServicePoint
+            || object.location.0 != shop_location_id
             || !object.capabilities.contains(&InteractionCapability::Inspect)
         {
             return Err(AtomicTickError::Stage(CommerceTickError::ShopfrontObjectMismatch));
@@ -226,13 +227,13 @@ impl SimulationRuntime {
         let presence = state.population.presence.get(npc)
             .ok_or(AtomicTickError::Stage(CommerceTickError::CustomerNotAtShop))?;
         if presence.status != PresenceStatus::AtLocation
-            || presence.location.0 != shopfront.location_id
+            || presence.location.0 != shop_location_id
             || presence.updated_tick > target_tick
         {
             return Err(AtomicTickError::Stage(CommerceTickError::CustomerNotAtShop));
         }
         let inspected = state.population.objects.events(npc).any(|event| {
-            event.object.0 == shopfront.world_object_id
+            event.object.0 == shop_object_id
                 && event.capability == InteractionCapability::Inspect
                 && event.kind == sre_population::ObjectEventKind::Completed
                 && event.tick <= presence.updated_tick
