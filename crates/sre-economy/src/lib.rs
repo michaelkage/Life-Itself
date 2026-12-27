@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 use sre_config::GameplayConfig;
 
+mod commerce;
+pub use commerce::{CommerceError, CommerceListing, CommerceMarket, GoodId, PurchaseRequest, SaleReceipt};
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CurrencyCode(String);
@@ -213,6 +216,8 @@ pub struct StockTradeRequest {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Economy {
     pub ledger: Ledger,
+    #[serde(default)]
+    pub commerce: CommerceMarket,
     properties: BTreeMap<AssetId, PropertyListing>,
     property_owners: BTreeMap<AssetId, OwnedProperty>,
     businesses: BTreeMap<AssetId, Business>,
