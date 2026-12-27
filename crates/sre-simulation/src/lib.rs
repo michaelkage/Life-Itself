@@ -13,6 +13,7 @@ use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
 use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
+use sre_institutions::{InstitutionEvent, InstitutionState};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
 use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition};
@@ -23,6 +24,8 @@ pub struct SimulationState {
     config_revision: u64,
     pub economy: Economy,
     pub world: WorldState,
+    #[serde(default)]
+    pub institutions: InstitutionState,
     pub population: PopulationState,
 }
 
@@ -33,6 +36,7 @@ impl SimulationState {
             config_revision,
             economy: Economy::default(),
             world: WorldState::default(),
+            institutions: InstitutionState::default(),
             population: PopulationState::default(),
         }
     }
@@ -45,6 +49,7 @@ impl SimulationState {
 pub enum SimulationEvent {
     EconomyTransaction(LedgerTransaction),
     World(WorldEvent),
+    Institution(InstitutionEvent),
     PopulationTick(Box<PopulationTickEvent>),
 }
 
