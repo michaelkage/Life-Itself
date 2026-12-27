@@ -723,6 +723,34 @@ mod tests {
     }
 
     #[test]
+    fn one_employee_cannot_be_assigned_overlapping_shifts() {
+        let mut state = WorkforceState::default();
+        state.register_employer(employer()).unwrap();
+        state.hire(EmployerId(1), PersonId(1), RoleId(10), 1, 2_400).unwrap();
+        for (id, starts_at, ends_at) in [(1, 100, 200), (2, 150, 250)] {
+            state.create_shift(WorkShift { id: ShiftId(id), employer: EmployerId(1), role: RoleId(10),
+                starts_at, ends_at, capacity: 2, assigned: BTreeSet::new(), clocked_in: BTreeSet::new() }).unwrap();
+        }
+        state.assign_shift(ShiftId(1), PersonId(1)).unwrap();
+        assert_eq!(state.assign_shift(ShiftId(2), PersonId(1)), Err(InstitutionError::InvalidTransition));
+    }
+
+    #[test]
+    fn identical_action_id_cannot_be_replayed_against_another_case() {
+        let mut state = EnforcementState::default();
+        state.register_agency(Agency { id: AgencyId(9), name: "Lagos Police".into(),
+            kind: AgencyKind::Police, jurisdiction: "Lagos".into() }).unwrap();
+        state.open_case(CaseId(9), AgencyId(9), "subject A", 1).unwrap();
+        state.open_case(CaseId(10), AgencyId(9), "subject B", 1).unwrap();
+        let action = EnforcementAction { action_id: InstitutionEventId(99),
+            kind: EnforcementActionKind::InvestigationStarted, tick: 2,
+            rationale: "Evidence review opened".into(), authority_reference: None };
+        state.record_action(CaseId(9), action.clone()).unwrap();
+        assert_eq!(state.record_action(CaseId(10), action), Err(InstitutionError::ConflictingEvent));
+        assert!(state.case(CaseId(10)).unwrap().actions.is_empty());
+    }
+
+    #[test]
     fn shift_capacity_and_clocking_are_explicit_and_time_validated() {
         let mut state = WorkforceState::default();
         state.register_employer(employer()).unwrap();
