@@ -862,7 +862,7 @@ impl PopulationState {
         let reservation = self.objects.reservation_for(owner).cloned()
             .ok_or(ObjectError::NoReservation(owner))?;
         self.complete_object_interaction_with_need_effects(
-            owner, tick, catalog.object_need_effects(reservation.capability),
+            owner, tick, catalog.object_need_effects(reservation.object),
         )
     }
 
