@@ -248,8 +248,8 @@ The resulting goal follows the same execution path as every other goal:
 - A category bound to desired world facts invokes the bounded action planner.
   Action preconditions, resource costs, and declared inventory effects are
   checked before execution.
-- Physical object interactions may also declare capability-scoped `NeedEffect`
-  bindings (for example, a completed `Take` interaction). These are applied
+- Physical object interactions may also declare resource-identity-scoped `NeedEffect`
+  bindings (for example, a specific food resource). These are applied
   atomically with object stock, inventory, activity evidence, and goal progress;
   absent bindings cause no implicit need change.
 - A completed action applies its explicitly declared `NeedEffect` in the
