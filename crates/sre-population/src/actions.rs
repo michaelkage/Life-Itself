@@ -60,6 +60,8 @@ pub struct ActionCatalog {
     #[serde(default)]
     need_effects: BTreeMap<ActionId, Vec<NeedEffect>>,
     #[serde(default)]
+    object_need_effects: BTreeMap<crate::InteractionCapability, Vec<NeedEffect>>,
+    #[serde(default)]
     object_goal_targets: BTreeMap<String, crate::InteractionCapability>,
     #[serde(default)]
     need_goal_bindings: BTreeMap<String, NeedGoalBinding>,
@@ -132,6 +134,24 @@ impl ActionCatalog {
     }
     pub fn need_effects(&self, action: ActionId) -> &[NeedEffect] {
         self.need_effects.get(&action).map(Vec::as_slice).unwrap_or(&[])
+    }
+    /// Declares need consequences of a completed physical object interaction.
+    /// Effects are applied only after the object ledger confirms completion.
+    pub fn bind_object_need_effects(
+        &mut self, capability: crate::InteractionCapability, effects: Vec<NeedEffect>,
+    ) -> Result<(), ActionError> {
+        if effects.is_empty() || effects.iter().any(|effect| effect.delta_milli == 0)
+            || effects.iter().map(|effect| effect.need).collect::<BTreeSet<_>>().len() != effects.len() {
+            return Err(ActionError::InvalidNeedEffect);
+        }
+        if self.object_need_effects.contains_key(&capability) {
+            return Err(ActionError::DuplicateObjectNeedBinding(capability));
+        }
+        self.object_need_effects.insert(capability, effects);
+        Ok(())
+    }
+    pub fn object_need_effects(&self, capability: crate::InteractionCapability) -> &[NeedEffect] {
+        self.object_need_effects.get(&capability).map(Vec::as_slice).unwrap_or(&[])
     }
     pub fn register(&mut self, definition: ActionDefinition) -> Result<(), ActionError> {
         definition.validate()?;
@@ -284,11 +304,19 @@ impl ActionRuntime {
     /// Applies a completed world-object interaction to authoritative NPC facts
     /// and inventory. The per-NPC event identity makes delivery idempotent.
     pub fn apply_object_completion(
+        &mut self, owner: NpcId, event_id: u64, object_id: u64,
+        capability: crate::InteractionCapability,
+    ) -> Result<(), ActionError> {
+        self.apply_object_completion_with_need_effects(owner, event_id, object_id, capability, &[])
+    }
+
+    pub fn apply_object_completion_with_need_effects(
         &mut self,
         owner: NpcId,
         event_id: u64,
         object_id: u64,
         capability: crate::InteractionCapability,
+        need_effects: &[NeedEffect],
     ) -> Result<(), ActionError> {
         if event_id == 0 || object_id == 0 {
             return Err(ActionError::InvalidObjectCompletion);
@@ -302,6 +330,15 @@ impl ActionRuntime {
             let current = staged.inventory.get(&object_id).copied().unwrap_or(0);
             let next = current.checked_add(1).ok_or(ActionError::InventoryOverflow(object_id))?;
             staged.inventory.insert(object_id, next);
+        }
+        for effect in need_effects {
+            let current = staged.needs.get(&effect.need).copied()
+                .ok_or(ActionError::NeedNotInitialized(effect.need))?;
+            let next = i32::from(current) + i32::from(effect.delta_milli);
+            if !(0..=1_000).contains(&next) {
+                return Err(ActionError::NeedOutOfRange(effect.need));
+            }
+            staged.needs.insert(effect.need, next as u16);
         }
         staged.facts.insert(format!(
             "object/{object_id}/interaction/{}",
@@ -561,6 +598,7 @@ pub enum ActionError {
     #[error("need {0:?} has no initialized state")] NeedNotInitialized(NeedKind),
     #[error("need-goal binding is invalid")] InvalidNeedGoalBinding,
     #[error("need-goal category {0} is already bound")] DuplicateNeedGoalBinding(String),
+    #[error("object need effects for capability {0:?} are already bound")] DuplicateObjectNeedBinding(crate::InteractionCapability),
     #[error("world-object completion identity is invalid")] InvalidObjectCompletion,
     #[error("goal category {0} already has an action target binding")] DuplicateGoalBinding(String),
     #[error("NPC {0:?} action state is in use")] StateInUse(NpcId),
