@@ -10,6 +10,7 @@ members = [
     "crates/sre-persistence",
     "crates/sre-benchmarks",
     "crates/sre-economy",
+    "crates/sre-institutions",
     "crates/sre-world",
     "crates/sre-simulation",
     "crates/sre-population",
