@@ -289,6 +289,19 @@ mod tests {
     }
 
     #[test]
+    fn commerce_inventory_and_receipts_survive_checkpoint_codec() {
+        let mut economy = funded_economy();
+        economy.purchase_good(PurchaseRequest {
+            transaction: TransactionId(8), buyer: 7, buyer_account: AccountId(2),
+            listing: GoodId(1), units: 2,
+        }).unwrap();
+        let bytes = postcard::to_allocvec(&economy).unwrap();
+        let restored: Economy = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(restored, economy);
+        assert_eq!(restored.commerce.listing(GoodId(1)).unwrap().available_units, 8);
+    }
+
+    #[test]
     fn unrelated_ledger_transaction_cannot_be_reused_as_a_sale() {
         let mut economy = funded_economy();
         economy.ledger.apply(LedgerTransaction {
