@@ -206,13 +206,20 @@ impl WorkforceState {
     }
 
     pub fn assign_shift(&mut self, shift_id: ShiftId, person: PersonId) -> Result<WorkforceEvent, InstitutionError> {
-        let employee = self.employees.get(&person).ok_or(InstitutionError::UnknownEntity)?;
-        if employee.status != EmploymentStatus::Active { return Err(InstitutionError::InvalidTransition); }
-        let shift = self.shifts.get_mut(&shift_id).ok_or(InstitutionError::UnknownEntity)?;
-        if shift.employer != employee.employer || shift.role != employee.role { return Err(InstitutionError::RoleMismatch); }
-        if shift.assigned.contains(&person) { return Err(InstitutionError::DuplicateAssignment); }
-        if shift.assigned.len() >= shift.capacity as usize { return Err(InstitutionError::ShiftFull); }
-        shift.assigned.insert(person);
+        let (employer_id, role_id, status, assigned_shifts) = {
+            let employee = self.employees.get(&person).ok_or(InstitutionError::UnknownEntity)?;
+            (employee.employer, employee.role, employee.status, employee.assigned_shifts.clone())
+        };
+        if status != EmploymentStatus::Active { return Err(InstitutionError::InvalidTransition); }
+        let requested = self.shifts.get(&shift_id).ok_or(InstitutionError::UnknownEntity)?;
+        if requested.employer != employer_id || requested.role != role_id { return Err(InstitutionError::RoleMismatch); }
+        if requested.assigned.contains(&person) { return Err(InstitutionError::DuplicateAssignment); }
+        if requested.assigned.len() >= requested.capacity as usize { return Err(InstitutionError::ShiftFull); }
+        let overlaps = assigned_shifts.iter().filter_map(|id| self.shifts.get(id)).any(|existing| {
+            requested.starts_at < existing.ends_at && existing.starts_at < requested.ends_at
+        });
+        if overlaps { return Err(InstitutionError::InvalidTransition); }
+        self.shifts.get_mut(&shift_id).expect("shift validated").assigned.insert(person);
         self.employees.get_mut(&person).expect("employee validated").assigned_shifts.insert(shift_id);
         Ok(WorkforceEvent::ShiftAssigned { shift: shift_id, person })
     }
@@ -283,6 +290,16 @@ impl WorkforceState {
         }
         events.push(WorkforceEvent::EmployerClosed { employer: employer_id, tick });
         Ok(events)
+    }
+
+    pub fn fund_positions(
+        &mut self, employer_id: EmployerId, role_id: RoleId, funded_positions: u32,
+    ) -> Result<(), InstitutionError> {
+        let employer = self.employers.get_mut(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        let role = employer.roles.get_mut(&role_id).ok_or(InstitutionError::UnknownEntity)?;
+        if funded_positions < role.active_positions { return Err(InstitutionError::InvalidValue); }
+        role.funded_positions = funded_positions;
+        Ok(())
     }
 
     pub fn update_financials(
