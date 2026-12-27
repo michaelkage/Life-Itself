@@ -1098,6 +1098,12 @@ mod tests {
             id: NpcId(81), household: HouseholdId(81), life_stage: LifeStage::Adult,
             birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full, goals,
         });
+        state.population.initialize_npc_action_state(
+            NpcId(81), BTreeSet::new(), BTreeMap::new(),
+        ).unwrap();
+        state.population.initialize_npc_needs(
+            NpcId(81), BTreeMap::from([(NeedKind::Hunger, 700)]),
+        ).unwrap();
         state.population.presence.place(NpcPresence {
             owner: NpcId(81), status: PresenceStatus::AtLocation, location: LocationId(81),
             journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
@@ -1111,6 +1117,9 @@ mod tests {
         }).unwrap();
         let mut catalog = ActionCatalog::default();
         catalog.bind_goal_object_target("collect", InteractionCapability::Take).unwrap();
+        catalog.bind_object_need_effects(InteractionCapability::Take, vec![
+            NeedEffect { need: NeedKind::Hunger, delta_milli: -200 },
+        ]).unwrap();
         let positions = BTreeMap::from([(NpcId(81), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
         for tick in 1..=6 {
@@ -1127,6 +1136,7 @@ mod tests {
         assert_eq!(runtime.state().population.objects.get(WorldObjectId(810)).unwrap().quantity, Some(0));
         let follow = runtime.state().population.follow_npc(NpcId(81), SimInstant::from_ticks(6), 20).unwrap();
         assert_eq!(follow.inventory.get(&810), Some(&1));
+        assert_eq!(follow.needs.get(&NeedKind::Hunger), Some(&500));
         assert!(follow.action_facts.contains("object/810/interaction/take"));
         assert!(follow.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Completed));
         assert_eq!(follow.latest_activity.unwrap().status, sre_population::ActivityStatus::Completed);
