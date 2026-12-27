@@ -1,0 +1,13 @@
+[package]
+name = "sre-runtime"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+sre-core = { path = "../sre-core" }
+sre-domain = { path = "../sre-domain" }
+sre-events = { path = "../sre-events" }

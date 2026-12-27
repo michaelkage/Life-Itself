@@ -1,0 +1,15 @@
+[package]
+name = "sre-benchmarks"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+criterion = "0.5"
+sre-core = { path = "../sre-core" }
+
+[[bench]]
+name = "deterministic_rng"
+harness = false
