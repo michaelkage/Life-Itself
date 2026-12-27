@@ -309,7 +309,11 @@ impl SimulationRuntime {
                     .min(1_000) as u16;
                 state.population.advance_object_interaction(*owner, target_tick, next_progress)?;
                 if next_progress == 1_000 {
-                    state.population.complete_object_interaction(*owner, target_tick)?;
+                    if let Some(catalog) = options.action_catalog {
+                        state.population.complete_object_interaction_with_catalog(*owner, target_tick, catalog)?;
+                    } else {
+                        state.population.complete_object_interaction(*owner, target_tick)?;
+                    }
                 }
             }
             let mut goal_choices = Vec::new();
