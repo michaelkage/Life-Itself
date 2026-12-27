@@ -60,7 +60,7 @@ pub struct ActionCatalog {
     #[serde(default)]
     need_effects: BTreeMap<ActionId, Vec<NeedEffect>>,
     #[serde(default)]
-    object_need_effects: BTreeMap<crate::InteractionCapability, Vec<NeedEffect>>,
+    object_need_effects: BTreeMap<crate::WorldObjectId, Vec<NeedEffect>>,
     #[serde(default)]
     object_goal_targets: BTreeMap<String, crate::InteractionCapability>,
     #[serde(default)]
@@ -138,20 +138,20 @@ impl ActionCatalog {
     /// Declares need consequences of a completed physical object interaction.
     /// Effects are applied only after the object ledger confirms completion.
     pub fn bind_object_need_effects(
-        &mut self, capability: crate::InteractionCapability, effects: Vec<NeedEffect>,
+        &mut self, object: crate::WorldObjectId, effects: Vec<NeedEffect>,
     ) -> Result<(), ActionError> {
         if effects.is_empty() || effects.iter().any(|effect| effect.delta_milli == 0)
             || effects.iter().map(|effect| effect.need).collect::<BTreeSet<_>>().len() != effects.len() {
             return Err(ActionError::InvalidNeedEffect);
         }
-        if self.object_need_effects.contains_key(&capability) {
-            return Err(ActionError::DuplicateObjectNeedBinding(capability));
+        if self.object_need_effects.contains_key(&object) {
+            return Err(ActionError::DuplicateObjectNeedBinding(object));
         }
-        self.object_need_effects.insert(capability, effects);
+        self.object_need_effects.insert(object, effects);
         Ok(())
     }
-    pub fn object_need_effects(&self, capability: crate::InteractionCapability) -> &[NeedEffect] {
-        self.object_need_effects.get(&capability).map(Vec::as_slice).unwrap_or(&[])
+    pub fn object_need_effects(&self, object: crate::WorldObjectId) -> &[NeedEffect] {
+        self.object_need_effects.get(&object).map(Vec::as_slice).unwrap_or(&[])
     }
     pub fn register(&mut self, definition: ActionDefinition) -> Result<(), ActionError> {
         definition.validate()?;
@@ -598,7 +598,7 @@ pub enum ActionError {
     #[error("need {0:?} has no initialized state")] NeedNotInitialized(NeedKind),
     #[error("need-goal binding is invalid")] InvalidNeedGoalBinding,
     #[error("need-goal category {0} is already bound")] DuplicateNeedGoalBinding(String),
-    #[error("object need effects for capability {0:?} are already bound")] DuplicateObjectNeedBinding(crate::InteractionCapability),
+    #[error("object need effects for capability {0:?} are already bound")] DuplicateObjectNeedBinding(crate::WorldObjectId),
     #[error("world-object completion identity is invalid")] InvalidObjectCompletion,
     #[error("goal category {0} already has an action target binding")] DuplicateGoalBinding(String),
     #[error("NPC {0:?} action state is in use")] StateInUse(NpcId),
