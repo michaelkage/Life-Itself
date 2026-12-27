@@ -512,7 +512,8 @@ impl EnforcementState {
         }
         match action.kind {
             EnforcementActionKind::InvestigationStarted => case.status = CaseStatus::Investigating,
-            EnforcementActionKind::ComplianceNotice => case.status = CaseStatus::NoticeIssued,
+            EnforcementActionKind::ComplianceNotice | EnforcementActionKind::ProductRecall
+            | EnforcementActionKind::GoodsSeized | EnforcementActionKind::FacilitySuspended => case.status = CaseStatus::NoticeIssued,
             EnforcementActionKind::Arrest => case.status = CaseStatus::Arrested,
             EnforcementActionKind::ChargeFiled => case.status = CaseStatus::Charged,
             EnforcementActionKind::CaseClosed => case.status = CaseStatus::Closed,
@@ -610,21 +611,44 @@ impl InstitutionState {
     /// Applies the employment shock to every person selected by an explicit
     /// headcount reduction. The caller provides an event-ID range for replay-safe
     /// wellbeing consequences; no stress or diagnosis is invented elsewhere.
+    fn attach_layoff_pressure(
+        &mut self, workforce_events: &[WorkforceEvent], tick: u64,
+        first_wellbeing_event_id: InstitutionEventId,
+    ) -> Result<Vec<WellbeingEvent>, InstitutionError> {
+        let layoffs: Vec<_> = workforce_events.iter().filter_map(|event| {
+            if let WorkforceEvent::LaidOff { person, .. } = event { Some(*person) } else { None }
+        }).collect();
+        let mut wellbeing_events = Vec::with_capacity(layoffs.len());
+        for (index, person) in layoffs.into_iter().enumerate() {
+            let id = InstitutionEventId(first_wellbeing_event_id.0.checked_add(index as u64)
+                .ok_or(InstitutionError::ArithmeticOverflow)?);
+            wellbeing_events.push(self.wellbeing.apply(PressureEvent {
+                id, person, source: PressureSource::JobLoss,
+                stress_delta_milli: 180, exhaustion_delta_milli: 80, tick,
+            })?);
+        }
+        Ok(wellbeing_events)
+    }
+
     pub fn cut_positions(
         &mut self, employer: EmployerId, role: RoleId, count: u32, reason: &str,
         tick: u64, first_wellbeing_event_id: InstitutionEventId,
     ) -> Result<(Vec<WorkforceEvent>, Vec<WellbeingEvent>), InstitutionError> {
-        let workforce_events = self.workforce.cut_positions(employer, role, count, reason, tick)?;
-        let mut wellbeing_events = Vec::with_capacity(workforce_events.len());
-        for (index, event) in workforce_events.iter().enumerate() {
-            let WorkforceEvent::LaidOff { person, .. } = event else { continue; };
-            let id = InstitutionEventId(first_wellbeing_event_id.0.checked_add(index as u64)
-                .ok_or(InstitutionError::ArithmeticOverflow)?);
-            wellbeing_events.push(self.wellbeing.apply(PressureEvent {
-                id, person: *person, source: PressureSource::JobLoss,
-                stress_delta_milli: 180, exhaustion_delta_milli: 80, tick,
-            })?);
-        }
+        let mut staged = self.clone();
+        let workforce_events = staged.workforce.cut_positions(employer, role, count, reason, tick)?;
+        let wellbeing_events = staged.attach_layoff_pressure(&workforce_events, tick, first_wellbeing_event_id)?;
+        *self = staged;
+        Ok((workforce_events, wellbeing_events))
+    }
+
+    pub fn settle_employer_period(
+        &mut self, employer: EmployerId, period: u64, tick: u64,
+        first_wellbeing_event_id: InstitutionEventId,
+    ) -> Result<(Vec<WorkforceEvent>, Vec<WellbeingEvent>), InstitutionError> {
+        let mut staged = self.clone();
+        let workforce_events = staged.workforce.settle_period(employer, period, tick)?;
+        let wellbeing_events = staged.attach_layoff_pressure(&workforce_events, tick, first_wellbeing_event_id)?;
+        *self = staged;
         Ok((workforce_events, wellbeing_events))
     }
 }
@@ -647,7 +671,8 @@ mod tests {
             standard_weekly_minutes: 2_400,
         };
         Employer { id: EmployerId(1), name: "Lagos Foods Ltd".into(), status: EmployerStatus::Operating,
-            roles: BTreeMap::from([(role.id, role)]), cash_reserve_minor: 0, revenue_per_period_minor: 0, operating_cost_per_period_minor: 0, last_settled_period: 0 }
+            roles: BTreeMap::from([(role.id, role)]), cash_reserve_minor: 0,
+            revenue_per_period_minor: 0, operating_cost_per_period_minor: 0, last_settled_period: 0 }
     }
 
     #[test]
@@ -680,6 +705,27 @@ mod tests {
         assert_eq!(wellbeing[0].resulting_record.stress_milli, 180);
         assert_eq!(wellbeing[0].resulting_record.exhaustion_milli, 80);
         assert_eq!(wellbeing[0].resulting_record.band, WellbeingBand::Stable);
+    }
+
+    #[test]
+    fn revenue_shortfall_cuts_newest_hires_and_applies_wellbeing_pressure() {
+        let mut state = InstitutionState::default();
+        state.workforce.register_employer(employer()).unwrap();
+        for person in 1..=3 {
+            state.workforce.hire(EmployerId(1), PersonId(person), RoleId(10), person, 2_400).unwrap();
+        }
+        state.workforce.update_financials(EmployerId(1), 5_000_000, 0).unwrap();
+        let (events, wellbeing) = state.settle_employer_period(
+            EmployerId(1), 1, 600, InstitutionEventId(2_000),
+        ).unwrap();
+        assert!(events.iter().any(|event| matches!(event,
+            WorkforceEvent::LaidOff { person: PersonId(3), .. })));
+        assert!(events.iter().any(|event| matches!(event,
+            WorkforceEvent::PeriodSettled { payroll_minor: 5_000_000, insolvent: false, .. })));
+        assert_eq!(wellbeing.len(), 1);
+        assert_eq!(state.workforce.employee(PersonId(3)).unwrap().status, EmploymentStatus::LaidOff);
+        assert_eq!(state.workforce.employee(PersonId(1)).unwrap().status, EmploymentStatus::Active);
+        assert_eq!(state.wellbeing.record(PersonId(3)).stress_milli, 180);
     }
 
     #[test]
