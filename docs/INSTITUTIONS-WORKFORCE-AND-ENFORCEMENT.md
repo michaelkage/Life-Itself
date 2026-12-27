@@ -23,7 +23,10 @@ provides the journal envelope for explicit transitions.
 
 Amounts are integer minor currency units. Payroll is calculated from hourly wage
 and contracted minutes, avoiding floating-point drift. Period settlement is
-monotonic and staged before publication.
+monotonic, replay-stable and staged before publication. Repeating a committed
+period returns the original settlement and layoff outcomes instead of charging
+payroll or stress twice. Funded positions can be increased explicitly when an
+employer recovers.
 
 ## Public agencies and due-process enforcement
 
@@ -55,11 +58,13 @@ work, financial shock, violence exposure, bereavement and explicit support/rest.
 The derived bands are Stable, Strained, Burnout Risk and Acute Distress.
 
 Financially triggered layoffs automatically create replay-safe job-loss pressure
-events. Support and recovery are explicit events; there is no invisible daily
-stress decay, random mental breakdown, or automatic recovery. High distress can
-become visible to goal selection, relationships, work attendance and help-seeking
-once those adapters are connected. No diagnosis or behaviour is inferred solely
-from a label.
+events. The authoritative NPC-follow observation combines the real activity
+snapshot with stress, exhaustion, attention-disruption, social-withdrawal and
+work-reliability signals. Downstream goal and social planners can consume these
+bounded signals; the follow camera itself does not invent reactions. Support and
+recovery are explicit events; there is no invisible daily stress decay, random
+mental breakdown, or automatic recovery. Acute distress is not a psychiatric
+diagnosis and does not force a person into a single scripted behaviour.
 
 ## Event and persistence contract
 
