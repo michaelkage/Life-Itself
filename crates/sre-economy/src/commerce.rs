@@ -98,6 +98,8 @@ pub enum CommerceError {
     InsufficientStock,
     #[error("transaction identifier was reused with different purchase details")]
     ConflictingPurchase,
+    #[error("buyer and seller must be distinct parties and ledger accounts")]
+    InvalidPurchase,
     #[error("numeric arithmetic overflow")]
     ArithmeticOverflow,
     #[error(transparent)]
@@ -157,6 +159,12 @@ impl Economy {
 
         let listing = self.commerce.listings.get(&request.listing)
             .ok_or(CommerceError::UnknownListing)?.clone();
+        if request.buyer == listing.seller || request.buyer_account == listing.seller_account {
+            return Err(CommerceError::InvalidPurchase);
+        }
+        if self.ledger.transaction(request.transaction).is_some() {
+            return Err(EconomyError::ConflictingTransaction(request.transaction).into());
+        }
         if listing.available_units < request.units {
             return Err(CommerceError::InsufficientStock);
         }
@@ -278,6 +286,37 @@ mod tests {
         economy.commerce.restock(GoodId(1), 20).unwrap();
         let replenished = economy.commerce.listing(GoodId(1)).unwrap().unit_price_minor().unwrap();
         assert!(replenished < scarce);
+    }
+
+    #[test]
+    fn unrelated_ledger_transaction_cannot_be_reused_as_a_sale() {
+        let mut economy = funded_economy();
+        economy.ledger.apply(LedgerTransaction {
+            id: TransactionId(6),
+            memo: "unrelated transfer".into(),
+            postings: vec![
+                Posting { account: AccountId(1), side: Side::Debit, amount_minor: 50_000 },
+                Posting { account: AccountId(2), side: Side::Credit, amount_minor: 50_000 },
+            ],
+        }).unwrap();
+        let request = PurchaseRequest {
+            transaction: TransactionId(6), buyer: 7, buyer_account: AccountId(2),
+            listing: GoodId(1), units: 1,
+        };
+        assert_eq!(economy.purchase_good(request),
+            Err(CommerceError::Economy(EconomyError::ConflictingTransaction(TransactionId(6)))));
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 10);
+    }
+
+    #[test]
+    fn self_purchase_is_rejected_without_manipulating_demand() {
+        let mut economy = funded_economy();
+        let request = PurchaseRequest {
+            transaction: TransactionId(7), buyer: 9, buyer_account: AccountId(2),
+            listing: GoodId(1), units: 1,
+        };
+        assert_eq!(economy.purchase_good(request), Err(CommerceError::InvalidPurchase));
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().fulfilled_demand_units, 0);
     }
 
     #[test]
