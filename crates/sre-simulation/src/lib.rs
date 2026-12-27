@@ -13,7 +13,7 @@ use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
 use sre_economy::{ApplyOutcome, Economy, LedgerTransaction, TransactionId};
 use sre_world::{WorldEvent, WorldState};
-use sre_institutions::{InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, PressureEvent, PressureSource, WellbeingBehaviorSignal};
+use sre_institutions::{InstitutionEvent, InstitutionState, PersonId, WellbeingBehaviorSignal};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
 use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
@@ -494,6 +494,7 @@ pub fn event_order(tick: SimInstant, phase: u16, source: sre_core::EntityId, seq
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sre_institutions::{InstitutionEventId, PressureEvent, PressureSource};
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
