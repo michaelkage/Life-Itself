@@ -24,8 +24,10 @@ settlements leave both the ledger and inventory unchanged.
 Prices are deterministic. The scarcity premium is calculated from fulfilled
 demand relative to remaining stock and a listing's configured maximum
 elasticity. Explicit restocking increases supply and reduces that pressure.
-The engine does not invent buyers, sales, production, deliveries or market
-shocks; those enter through observed or explicitly simulated events. Production,
+`SimulationRuntime::execute_commerce_restock` journals deliveries/restocks as
+atomic events too, with event-ID replay protection. The engine does not invent
+buyers, sales, production, deliveries or market shocks; those enter through
+observed or explicitly simulated events. Production,
 supplier networks, customer choice and household shopping goals remain future
 integrations.
 
