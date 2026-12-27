@@ -1137,7 +1137,59 @@ mod tests {
         assert!(follow.action_facts.contains("object/810/interaction/take"));
         assert!(follow.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Completed));
         assert_eq!(follow.latest_activity.unwrap().status, sre_population::ActivityStatus::Completed);
+        let checkpoint = runtime.checkpoint().unwrap();
+        let restored = SimulationRuntime::restore(checkpoint).unwrap();
+        let restored_follow = restored.state().population.follow_npc(
+            NpcId(81), SimInstant::from_ticks(6), 20,
+        ).unwrap();
+        assert_eq!(restored_follow.needs.get(&NeedKind::Hunger), Some(&500));
+        assert_eq!(restored_follow.inventory.get(&810), Some(&1));
     }
+    #[test]
+    fn competing_need_goals_use_measured_pressure_and_catalog_priority() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(502), NpcRecord {
+            id: NpcId(502), household: HouseholdId(502), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(502), status: PresenceStatus::AtLocation, location: LocationId(502),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.initialize_npc_needs(
+            NpcId(502), BTreeMap::from([
+                (NeedKind::Hunger, 700), (NeedKind::Thirst, 900), (NeedKind::Comfort, 100),
+            ]),
+        ).unwrap();
+
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_need_goal("eat", NeedGoalBinding {
+            need: NeedKind::Hunger, threshold_milli: 600, priority_milli: 500,
+        }).unwrap();
+        catalog.bind_need_goal("drink", NeedGoalBinding {
+            need: NeedKind::Thirst, threshold_milli: 600, priority_milli: 900,
+        }).unwrap();
+        catalog.bind_need_goal("relax", NeedGoalBinding {
+            need: NeedKind::Comfort, threshold_milli: 500, priority_milli: 1_000,
+        }).unwrap();
+
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let options = PopulationTickOptions {
+            action_catalog: Some(&catalog), ..PopulationTickOptions::empty()
+        };
+        let (_, event) = runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), options,
+        ).unwrap();
+        let npc = &runtime.state().population.npcs[&NpcId(502)];
+        assert_eq!(npc.goals.iter().count(), 2, "below-threshold needs must not create goals");
+        let selected = event.goal_choices.iter().find(|(owner, _)| *owner == NpcId(502)).unwrap().1;
+        assert_eq!(npc.goals.get(selected.goal_id).unwrap().category, "drink");
+        assert_eq!(npc.goals.get(GoalId(1)).unwrap().priority_milli, 350);
+        assert_eq!(npc.goals.get(GoalId(2)).unwrap().priority_milli, 810);
+    }
+
     #[test]
     fn configured_need_pressure_creates_goal_executes_action_and_is_visible_when_followed() {
         let mut state = funded_state();
