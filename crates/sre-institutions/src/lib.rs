@@ -91,6 +91,14 @@ pub struct Employer {
     pub name: String,
     pub status: EmployerStatus,
     pub roles: BTreeMap<RoleId, JobRole>,
+    #[serde(default)]
+    pub cash_reserve_minor: u64,
+    #[serde(default)]
+    pub revenue_per_period_minor: u64,
+    #[serde(default)]
+    pub operating_cost_per_period_minor: u64,
+    #[serde(default)]
+    pub last_settled_period: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -132,6 +140,10 @@ pub enum WorkforceEvent {
     ClockedOut { shift: ShiftId, person: PersonId, tick: u64 },
     LaidOff { employer: EmployerId, person: PersonId, role: RoleId, tick: u64, reason: String },
     EmployerClosed { employer: EmployerId, tick: u64 },
+    PeriodSettled {
+        employer: EmployerId, period: u64, revenue_minor: u64,
+        operating_cost_minor: u64, payroll_minor: u64, reserve_minor: u64, insolvent: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -270,6 +282,79 @@ impl WorkforceState {
             }
         }
         events.push(WorkforceEvent::EmployerClosed { employer: employer_id, tick });
+        Ok(events)
+    }
+
+    pub fn update_financials(
+        &mut self, employer_id: EmployerId, revenue_per_period_minor: u64,
+        operating_cost_per_period_minor: u64,
+    ) -> Result<(), InstitutionError> {
+        let employer = self.employers.get_mut(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        if employer.status == EmployerStatus::Closed { return Err(InstitutionError::InvalidTransition); }
+        employer.revenue_per_period_minor = revenue_per_period_minor;
+        employer.operating_cost_per_period_minor = operating_cost_per_period_minor;
+        Ok(())
+    }
+
+    fn payroll_for(&self, employer_id: EmployerId) -> Result<u64, InstitutionError> {
+        let employer = self.employers.get(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        let mut total = 0_u128;
+        for role in employer.roles.values() {
+            let per_position = u128::from(role.hourly_wage_minor)
+                .checked_mul(u128::from(role.standard_weekly_minutes))
+                .ok_or(InstitutionError::ArithmeticOverflow)? / 60;
+            total = total.checked_add(per_position * u128::from(role.active_positions))
+                .ok_or(InstitutionError::ArithmeticOverflow)?;
+        }
+        u64::try_from(total).map_err(|_| InstitutionError::ArithmeticOverflow)
+    }
+
+    /// Settles one explicit simulation period. If revenue plus reserves cannot
+    /// cover operating costs and payroll, positions are cut deterministically.
+    pub fn settle_period(
+        &mut self, employer_id: EmployerId, period: u64, tick: u64,
+    ) -> Result<Vec<WorkforceEvent>, InstitutionError> {
+        let mut staged = self.clone();
+        let employer = staged.employers.get(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        if employer.status == EmployerStatus::Closed || period <= employer.last_settled_period {
+            return Err(InstitutionError::InvalidTransition);
+        }
+        let revenue = employer.revenue_per_period_minor;
+        let operating_cost = employer.operating_cost_per_period_minor;
+        let available = employer.cash_reserve_minor.checked_add(revenue)
+            .ok_or(InstitutionError::ArithmeticOverflow)?;
+        let mut payroll = staged.payroll_for(employer_id)?;
+        let affordable_payroll = available.saturating_sub(operating_cost);
+        let mut events = Vec::new();
+
+        while payroll > affordable_payroll {
+            let employer = staged.employers.get(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+            let mut roles: Vec<_> = employer.roles.values()
+                .filter(|role| role.active_positions > 0)
+                .map(|role| {
+                    let saving = u128::from(role.hourly_wage_minor)
+                        * u128::from(role.standard_weekly_minutes) / 60;
+                    (saving, role.id)
+                }).collect();
+            roles.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let Some((_, role_id)) = roles.first().copied() else { break; };
+            events.extend(staged.cut_positions(
+                employer_id, role_id, 1, "period_payroll_shortfall", tick,
+            )?);
+            payroll = staged.payroll_for(employer_id)?;
+        }
+
+        let insolvent = available < operating_cost.saturating_add(payroll);
+        let reserve = if insolvent { 0 } else { available - operating_cost - payroll };
+        let employer = staged.employers.get_mut(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        employer.cash_reserve_minor = reserve;
+        employer.last_settled_period = period;
+        employer.status = if insolvent { EmployerStatus::Insolvent } else { EmployerStatus::Operating };
+        events.push(WorkforceEvent::PeriodSettled {
+            employer: employer_id, period, revenue_minor: revenue, operating_cost_minor: operating_cost,
+            payroll_minor: payroll, reserve_minor: reserve, insolvent,
+        });
+        *self = staged;
         Ok(events)
     }
 
@@ -562,7 +647,7 @@ mod tests {
             standard_weekly_minutes: 2_400,
         };
         Employer { id: EmployerId(1), name: "Lagos Foods Ltd".into(), status: EmployerStatus::Operating,
-            roles: BTreeMap::from([(role.id, role)]) }
+            roles: BTreeMap::from([(role.id, role)]), cash_reserve_minor: 0, revenue_per_period_minor: 0, operating_cost_per_period_minor: 0, last_settled_period: 0 }
     }
 
     #[test]
