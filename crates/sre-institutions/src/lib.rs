@@ -756,7 +756,7 @@ mod tests {
         state.record_action(CaseId(1), EnforcementAction { action_id: InstitutionEventId(1),
             kind: EnforcementActionKind::ProductRecall, tick: 12, rationale: "Documented contamination risk".into(),
             authority_reference: Some("regulatory_order_2026_01".into()) }).unwrap();
-        assert_eq!(state.case(CaseId(1)).unwrap().status, CaseStatus::Open);
+        assert_eq!(state.case(CaseId(1)).unwrap().status, CaseStatus::NoticeIssued);
         let result = state.record_action(CaseId(1), EnforcementAction { action_id: InstitutionEventId(2),
             kind: EnforcementActionKind::Arrest, tick: 13, rationale: "Attempted arrest".into(), authority_reference: None });
         assert_eq!(result, Err(InstitutionError::UnauthorizedAction));
