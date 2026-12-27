@@ -5,7 +5,7 @@
 //! callers submit concrete purchase and restock events.
 
 use super::{
-    AccountId, ApplyOutcome, Economy, EconomyError, LedgerTransaction, Posting, Side,
+    AccountId, Economy, EconomyError, LedgerTransaction, Posting, Side,
     TransactionId,
 };
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ pub struct CommerceMarket {
     purchases: BTreeMap<TransactionId, (PurchaseRequest, SaleReceipt)>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Error)]
+#[derive(Debug, Eq, PartialEq, Error)]
 pub enum CommerceError {
     #[error("listing identifier already exists")]
     DuplicateListing,
