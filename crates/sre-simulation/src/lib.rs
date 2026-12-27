@@ -11,7 +11,7 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, CommerceError, Economy, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId};
+use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{InstitutionEvent, InstitutionState, PersonId, WellbeingBehaviorSignal};
 use thiserror::Error;
@@ -191,6 +191,73 @@ impl SimulationRuntime {
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed_sale.expect("successful commerce tick must publish its sale")))
+    }
+
+    /// Executes an NPC purchase only after the population ledger confirms
+    /// the NPC is physically present at the registered shop and has completed
+    /// an Inspect interaction with that shopfront. Wallet identity is resolved
+    /// from the customer's registered account, never supplied by the caller.
+    pub fn execute_npc_shop_purchase(
+        &mut self,
+        target_tick: SimInstant,
+        npc: NpcId,
+        shopfront_id: u64,
+        listing: GoodId,
+        units: u64,
+        transaction_id: TransactionId,
+    ) -> Result<(TickCommit, CommerceSaleEvent), AtomicTickError<CommerceTickError>> {
+        if transaction_id.0 >= (1_u64 << 62) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        if self.runtime.state().economy.commerce.purchase_receipt(transaction_id).is_some() {
+            return Err(AtomicTickError::Stage(CommerceTickError::AlreadySettled));
+        }
+        let state = self.runtime.state();
+        let shopfront = state.economy.commerce.shopfront(shopfront_id)
+            .ok_or(AtomicTickError::Stage(CommerceTickError::Commerce(CommerceError::InvalidShopfront)))?;
+        let object = state.population.objects.get(sre_population::WorldObjectId(shopfront.world_object_id))
+            .ok_or(AtomicTickError::Stage(CommerceTickError::ShopfrontObjectMissing))?;
+        if object.kind != sre_population::WorldObjectKind::ServicePoint
+            || object.location.0 != shopfront.location_id
+            || !object.capabilities.contains(&InteractionCapability::Inspect)
+        {
+            return Err(AtomicTickError::Stage(CommerceTickError::ShopfrontObjectMismatch));
+        }
+        let presence = state.population.presence.get(npc)
+            .ok_or(AtomicTickError::Stage(CommerceTickError::CustomerNotAtShop))?;
+        if presence.status != PresenceStatus::AtLocation
+            || presence.location.0 != shopfront.location_id
+            || presence.updated_tick > target_tick
+        {
+            return Err(AtomicTickError::Stage(CommerceTickError::CustomerNotAtShop));
+        }
+        let inspected = state.population.objects.events(npc).any(|event| {
+            event.object.0 == shopfront.world_object_id
+                && event.capability == InteractionCapability::Inspect
+                && event.kind == sre_population::ObjectEventKind::Completed
+                && event.tick <= presence.updated_tick
+        });
+        if !inspected {
+            return Err(AtomicTickError::Stage(CommerceTickError::ShopNotInspected));
+        }
+
+        let mut committed_sale = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let receipt = state.economy.purchase_at_shopfront(
+                transaction_id, npc.0, shopfront_id, listing, units,
+            ).map_err(CommerceTickError::from)?;
+            let transaction = state.economy.ledger.transaction(transaction_id)
+                .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
+            let sale = CommerceSaleEvent { receipt, transaction };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 62) | transaction_id.0),
+                order: event_order(target_tick, 20, sre_core::EntityId::new(npc.0), 0),
+                payload: SimulationEvent::CommerceSale(sale.clone()),
+            });
+            committed_sale = Some(sale);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed_sale.expect("successful NPC purchase must publish its sale")))
     }
 
     /// Applies an explicit inventory delivery/restock inside an atomic tick.
@@ -559,6 +626,14 @@ pub enum CommerceTickError {
     AlreadyRestocked,
     #[error("commerce ledger transaction was not produced")]
     MissingLedgerTransaction,
+    #[error("registered shopfront world object is missing")]
+    ShopfrontObjectMissing,
+    #[error("shopfront registration does not match a usable inspection service point")]
+    ShopfrontObjectMismatch,
+    #[error("NPC is not physically present at the shopfront")]
+    CustomerNotAtShop,
+    #[error("NPC has not completed an inspection of this shopfront")]
+    ShopNotInspected,
     #[error(transparent)]
     Commerce(#[from] CommerceError),
 }
