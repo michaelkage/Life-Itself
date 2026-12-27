@@ -1,0 +1,297 @@
+//! Deterministic, inventory-backed commerce with replay-safe settlement.
+//!
+//! Prices respond to fulfilled demand and available supply. No background
+//! sales, fabricated customers, or random price movements are generated:
+//! callers submit concrete purchase and restock events.
+
+use super::{
+    AccountId, ApplyOutcome, Economy, EconomyError, LedgerTransaction, Posting, Side,
+    TransactionId,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GoodId(pub u64);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommerceListing {
+    pub id: GoodId,
+    pub seller: u64,
+    pub seller_account: AccountId,
+    pub name: String,
+    pub currency: super::CurrencyCode,
+    pub base_unit_price_minor: u64,
+    pub available_units: u64,
+    /// Maximum scarcity premium over base price, in basis points.
+    pub max_elasticity_bps: u16,
+    /// Fulfilled demand since the most recent explicit restock.
+    pub fulfilled_demand_units: u64,
+}
+
+impl CommerceListing {
+    pub fn unit_price_minor(&self) -> Result<u64, CommerceError> {
+        let denominator = u128::from(self.available_units)
+            .checked_add(u128::from(self.fulfilled_demand_units))
+            .ok_or(CommerceError::ArithmeticOverflow)?;
+        if denominator == 0 {
+            return Ok(self.base_unit_price_minor);
+        }
+        let demand_share = u128::from(self.fulfilled_demand_units)
+            .checked_mul(10_000)
+            .ok_or(CommerceError::ArithmeticOverflow)?
+            / denominator;
+        let premium = demand_share
+            .checked_mul(u128::from(self.max_elasticity_bps))
+            .ok_or(CommerceError::ArithmeticOverflow)?
+            / 10_000;
+        let multiplier = 10_000_u128 + premium;
+        let price = u128::from(self.base_unit_price_minor)
+            .checked_mul(multiplier)
+            .ok_or(CommerceError::ArithmeticOverflow)?
+            / 10_000;
+        u64::try_from(price).map_err(|_| CommerceError::ArithmeticOverflow)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PurchaseRequest {
+    pub transaction: TransactionId,
+    pub buyer: u64,
+    pub buyer_account: AccountId,
+    pub listing: GoodId,
+    pub units: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SaleReceipt {
+    pub transaction: TransactionId,
+    pub buyer: u64,
+    pub seller: u64,
+    pub listing: GoodId,
+    pub units: u64,
+    pub unit_price_minor: u64,
+    pub total_minor: u64,
+    pub currency: super::CurrencyCode,
+    pub remaining_units: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommerceMarket {
+    listings: BTreeMap<GoodId, CommerceListing>,
+    purchases: BTreeMap<TransactionId, (PurchaseRequest, SaleReceipt)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+pub enum CommerceError {
+    #[error("listing identifier already exists")]
+    DuplicateListing,
+    #[error("listing does not exist")]
+    UnknownListing,
+    #[error("listing name, price, stock, or elasticity is invalid")]
+    InvalidListing,
+    #[error("requested quantity is zero")]
+    ZeroQuantity,
+    #[error("insufficient stock")]
+    InsufficientStock,
+    #[error("transaction identifier was reused with different purchase details")]
+    ConflictingPurchase,
+    #[error("numeric arithmetic overflow")]
+    ArithmeticOverflow,
+    #[error(transparent)]
+    Economy(#[from] EconomyError),
+}
+
+impl CommerceMarket {
+    pub fn listing(&self, id: GoodId) -> Option<&CommerceListing> {
+        self.listings.get(&id)
+    }
+
+    pub fn listings(&self) -> impl Iterator<Item = &CommerceListing> {
+        self.listings.values()
+    }
+
+    pub fn register_listing(&mut self, listing: CommerceListing) -> Result<(), CommerceError> {
+        if listing.name.trim().is_empty()
+            || listing.base_unit_price_minor == 0
+            || listing.max_elasticity_bps > 10_000
+        {
+            return Err(CommerceError::InvalidListing);
+        }
+        if self.listings.contains_key(&listing.id) {
+            return Err(CommerceError::DuplicateListing);
+        }
+        self.listings.insert(listing.id, listing);
+        Ok(())
+    }
+
+    /// Adds real inventory supplied by a production, delivery, or restock event.
+    /// New supply dilutes accumulated demand pressure without erasing sales history.
+    pub fn restock(&mut self, id: GoodId, units: u64) -> Result<(), CommerceError> {
+        if units == 0 {
+            return Err(CommerceError::ZeroQuantity);
+        }
+        let listing = self.listings.get_mut(&id).ok_or(CommerceError::UnknownListing)?;
+        listing.available_units = listing.available_units
+            .checked_add(units).ok_or(CommerceError::ArithmeticOverflow)?;
+        Ok(())
+    }
+}
+
+impl Economy {
+    /// Settles a concrete purchase against the authoritative ledger and stock.
+    /// Ledger, inventory, price pressure, and receipt publication are atomic.
+    pub fn purchase_good(&mut self, request: PurchaseRequest) -> Result<SaleReceipt, CommerceError> {
+        if request.units == 0 {
+            return Err(CommerceError::ZeroQuantity);
+        }
+        if let Some((previous, receipt)) = self.commerce.purchases.get(&request.transaction) {
+            return if previous == &request {
+                Ok(receipt.clone())
+            } else {
+                Err(CommerceError::ConflictingPurchase)
+            };
+        }
+
+        let listing = self.commerce.listings.get(&request.listing)
+            .ok_or(CommerceError::UnknownListing)?.clone();
+        if listing.available_units < request.units {
+            return Err(CommerceError::InsufficientStock);
+        }
+        let unit_price = listing.unit_price_minor()?;
+        let total = u128::from(unit_price)
+            .checked_mul(u128::from(request.units))
+            .ok_or(CommerceError::ArithmeticOverflow)?;
+        let total = i64::try_from(total).map_err(|_| CommerceError::ArithmeticOverflow)?;
+        let seller = self.ledger.account(listing.seller_account)
+            .ok_or(EconomyError::UnknownAccount(listing.seller_account))?;
+        let buyer = self.ledger.account(request.buyer_account)
+            .ok_or(EconomyError::UnknownAccount(request.buyer_account))?;
+        if seller.currency != listing.currency || buyer.currency != listing.currency {
+            return Err(EconomyError::CurrencyMismatch.into());
+        }
+
+        let mut staged = self.clone();
+        staged.ledger.apply(LedgerTransaction {
+            id: request.transaction,
+            memo: format!("commerce sale: {}", listing.name),
+            postings: vec![
+                Posting { account: listing.seller_account, side: Side::Debit, amount_minor: total },
+                Posting { account: request.buyer_account, side: Side::Credit, amount_minor: total },
+            ],
+        })?;
+        let updated = staged.commerce.listings.get_mut(&request.listing)
+            .expect("listing was validated before staging");
+        updated.available_units -= request.units;
+        updated.fulfilled_demand_units = updated.fulfilled_demand_units
+            .checked_add(request.units).ok_or(CommerceError::ArithmeticOverflow)?;
+        let receipt = SaleReceipt {
+            transaction: request.transaction,
+            buyer: request.buyer,
+            seller: listing.seller,
+            listing: request.listing,
+            units: request.units,
+            unit_price_minor: unit_price,
+            total_minor: u64::try_from(total).map_err(|_| CommerceError::ArithmeticOverflow)?,
+            currency: listing.currency,
+            remaining_units: updated.available_units,
+        };
+        staged.commerce.purchases.insert(request.transaction, (request, receipt.clone()));
+        *self = staged;
+        Ok(receipt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CurrencyCode, LedgerAccount};
+
+    fn funded_economy() -> Economy {
+        let mut economy = Economy::default();
+        let currency = CurrencyCode::new("NGN").unwrap();
+        economy.ledger.create_account(LedgerAccount {
+            id: AccountId(1), currency: currency.clone(), debit_balance: 0, allow_overdraft: true,
+        }).unwrap();
+        economy.ledger.create_account(LedgerAccount {
+            id: AccountId(2), currency: currency.clone(), debit_balance: 100_000, allow_overdraft: false,
+        }).unwrap();
+        economy.commerce.register_listing(CommerceListing {
+            id: GoodId(1), seller: 9, seller_account: AccountId(1), name: "Rice (50kg)".into(),
+            currency, base_unit_price_minor: 50_000, available_units: 10,
+            max_elasticity_bps: 2_000, fulfilled_demand_units: 0,
+        }).unwrap();
+        economy
+    }
+
+    #[test]
+    fn purchase_moves_money_and_consumes_real_stock() {
+        let mut economy = funded_economy();
+        let receipt = economy.purchase_good(PurchaseRequest {
+            transaction: TransactionId(1), buyer: 7, buyer_account: AccountId(2),
+            listing: GoodId(1), units: 2,
+        }).unwrap();
+        assert_eq!(receipt.total_minor, 100_000);
+        assert_eq!(receipt.remaining_units, 8);
+        assert_eq!(economy.ledger.account(AccountId(1)).unwrap().debit_balance, 100_000);
+        assert_eq!(economy.ledger.account(AccountId(2)).unwrap().debit_balance, 0);
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 8);
+    }
+
+    #[test]
+    fn repeated_purchase_is_idempotent_and_conflicting_reuse_is_rejected() {
+        let mut economy = funded_economy();
+        let request = PurchaseRequest {
+            transaction: TransactionId(2), buyer: 7, buyer_account: AccountId(2),
+            listing: GoodId(1), units: 1,
+        };
+        let first = economy.purchase_good(request).unwrap();
+        assert_eq!(economy.purchase_good(request).unwrap(), first);
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 9);
+        let conflicting = PurchaseRequest { units: 2, ..request };
+        assert_eq!(economy.purchase_good(conflicting), Err(CommerceError::ConflictingPurchase));
+    }
+
+    #[test]
+    fn failed_ledger_settlement_does_not_consume_stock() {
+        let mut economy = funded_economy();
+        let request = PurchaseRequest {
+            transaction: TransactionId(3), buyer: 7, buyer_account: AccountId(2),
+            listing: GoodId(1), units: 3,
+        };
+        assert!(matches!(economy.purchase_good(request), Err(CommerceError::Economy(EconomyError::InsufficientFunds(_)))));
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 10);
+    }
+
+    #[test]
+    fn scarcity_price_rises_and_restock_relaxes_it() {
+        let mut economy = funded_economy();
+        let before = economy.commerce.listing(GoodId(1)).unwrap().unit_price_minor().unwrap();
+        economy.purchase_good(PurchaseRequest {
+            transaction: TransactionId(4), buyer: 7, buyer_account: AccountId(2),
+            listing: GoodId(1), units: 5,
+        }).unwrap();
+        let scarce = economy.commerce.listing(GoodId(1)).unwrap().unit_price_minor().unwrap();
+        assert!(scarce > before);
+        economy.commerce.restock(GoodId(1), 20).unwrap();
+        let replenished = economy.commerce.listing(GoodId(1)).unwrap().unit_price_minor().unwrap();
+        assert!(replenished < scarce);
+    }
+
+    #[test]
+    fn currency_mismatch_is_rejected_before_any_mutation() {
+        let mut economy = funded_economy();
+        economy.ledger.create_account(LedgerAccount {
+            id: AccountId(3), currency: CurrencyCode::new("USD").unwrap(),
+            debit_balance: 100_000, allow_overdraft: false,
+        }).unwrap();
+        let request = PurchaseRequest {
+            transaction: TransactionId(5), buyer: 7, buyer_account: AccountId(3),
+            listing: GoodId(1), units: 1,
+        };
+        assert_eq!(economy.purchase_good(request), Err(CommerceError::Economy(EconomyError::CurrencyMismatch)));
+        assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 10);
+    }
+}
