@@ -115,6 +115,10 @@ impl CommerceMarket {
         self.listings.values()
     }
 
+    pub fn purchase_receipt(&self, transaction: TransactionId) -> Option<&SaleReceipt> {
+        self.purchases.get(&transaction).map(|(_, receipt)| receipt)
+    }
+
     pub fn register_listing(&mut self, listing: CommerceListing) -> Result<(), CommerceError> {
         if listing.name.trim().is_empty()
             || listing.base_unit_price_minor == 0
