@@ -163,7 +163,7 @@ impl WorkforceState {
     pub fn shifts(&self) -> impl Iterator<Item = &WorkShift> { self.shifts.values() }
 
     pub fn register_employer(&mut self, employer: Employer) -> Result<WorkforceEvent, InstitutionError> {
-        if employer.name.trim().is_empty() || employer.roles.values().any(|r| r.validate().is_err())
+        if employer.name.trim().is_empty() || employer.roles.values().any(|r| r.validate().is_err() || r.active_positions != 0)
             || employer.roles.iter().any(|(id, role)| *id != role.id)
         { return Err(InstitutionError::InvalidValue); }
         if self.employers.contains_key(&employer.id) { return Err(InstitutionError::DuplicateId); }
@@ -433,7 +433,7 @@ pub enum EnforcementEvent {
 pub struct EnforcementState {
     agencies: BTreeMap<AgencyId, Agency>,
     cases: BTreeMap<CaseId, EnforcementCase>,
-    processed_actions: BTreeMap<InstitutionEventId, EnforcementAction>,
+    processed_actions: BTreeMap<InstitutionEventId, (CaseId, EnforcementAction)>,
 }
 
 impl EnforcementState {
@@ -479,8 +479,8 @@ impl EnforcementState {
     }
 
     pub fn record_action(&mut self, case_id: CaseId, action: EnforcementAction) -> Result<EnforcementEvent, InstitutionError> {
-        if let Some(previous) = self.processed_actions.get(&action.action_id) {
-            return if previous == &action {
+        if let Some((previous_case, previous)) = self.processed_actions.get(&action.action_id) {
+            return if *previous_case == case_id && previous == &action {
                 Ok(EnforcementEvent::ActionRecorded { case: case_id, action: action.kind.clone(), tick: action.tick })
             } else { Err(InstitutionError::ConflictingEvent) };
         }
@@ -521,7 +521,7 @@ impl EnforcementState {
         }
         let event = EnforcementEvent::ActionRecorded { case: case_id, action: action.kind.clone(), tick: action.tick };
         case.actions.push(action.clone());
-        self.processed_actions.insert(action.action_id, action);
+        self.processed_actions.insert(action.action_id, (case_id, action));
         Ok(event)
     }
 }
