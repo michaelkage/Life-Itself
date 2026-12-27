@@ -99,6 +99,8 @@ pub struct Employer {
     pub operating_cost_per_period_minor: u64,
     #[serde(default)]
     pub last_settled_period: u64,
+    #[serde(default)]
+    pub last_period_events: Vec<WorkforceEvent>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -333,8 +335,11 @@ impl WorkforceState {
     ) -> Result<Vec<WorkforceEvent>, InstitutionError> {
         let mut staged = self.clone();
         let employer = staged.employers.get(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
-        if employer.status == EmployerStatus::Closed || period <= employer.last_settled_period {
+        if employer.status == EmployerStatus::Closed || period < employer.last_settled_period {
             return Err(InstitutionError::InvalidTransition);
+        }
+        if period == employer.last_settled_period && !employer.last_period_events.is_empty() {
+            return Ok(employer.last_period_events.clone());
         }
         let revenue = employer.revenue_per_period_minor;
         let operating_cost = employer.operating_cost_per_period_minor;
@@ -371,6 +376,7 @@ impl WorkforceState {
             employer: employer_id, period, revenue_minor: revenue, operating_cost_minor: operating_cost,
             payroll_minor: payroll, reserve_minor: reserve, insolvent,
         });
+        staged.employers.get_mut(&employer_id).expect("employer validated").last_period_events = events.clone();
         *self = staged;
         Ok(events)
     }
@@ -616,7 +622,7 @@ pub struct WellbeingEvent {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WellbeingState {
     records: BTreeMap<PersonId, WellbeingRecord>,
-    processed: BTreeMap<InstitutionEventId, PressureEvent>,
+    processed: BTreeMap<InstitutionEventId, (PressureEvent, WellbeingRecord)>,
 }
 
 impl WellbeingState {
@@ -632,9 +638,9 @@ impl WellbeingState {
         if event.stress_delta_milli.unsigned_abs() > 1_000 || event.exhaustion_delta_milli.unsigned_abs() > 1_000 {
             return Err(InstitutionError::InvalidValue);
         }
-        if let Some(previous) = self.processed.get(&event.id) {
+        if let Some((previous, resulting_record)) = self.processed.get(&event.id) {
             if previous != &event { return Err(InstitutionError::ConflictingEvent); }
-            return Ok(WellbeingEvent { event, resulting_record: self.record(previous.person) });
+            return Ok(WellbeingEvent { event, resulting_record: resulting_record.clone() });
         }
         let old = self.record(event.person);
         if event.tick < old.last_event_tick { return Err(InstitutionError::InvalidTransition); }
@@ -642,7 +648,7 @@ impl WellbeingState {
         let exhaustion = (i32::from(old.exhaustion_milli) + i32::from(event.exhaustion_delta_milli)).clamp(0, 1_000) as u16;
         let record = WellbeingRecord::assess(event.person, stress, exhaustion, event.tick.max(old.last_event_tick));
         self.records.insert(event.person, record.clone());
-        self.processed.insert(event.id, event.clone());
+        self.processed.insert(event.id, (event.clone(), record.clone()));
         Ok(WellbeingEvent { event, resulting_record: record })
     }
 }
@@ -698,6 +704,17 @@ impl InstitutionState {
         *self = staged;
         Ok((workforce_events, wellbeing_events))
     }
+
+    pub fn close_employer(
+        &mut self, employer: EmployerId, tick: u64,
+        first_wellbeing_event_id: InstitutionEventId,
+    ) -> Result<(Vec<WorkforceEvent>, Vec<WellbeingEvent>), InstitutionError> {
+        let mut staged = self.clone();
+        let workforce_events = staged.workforce.close_employer(employer, tick)?;
+        let wellbeing_events = staged.attach_layoff_pressure(&workforce_events, tick, first_wellbeing_event_id)?;
+        *self = staged;
+        Ok((workforce_events, wellbeing_events))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -719,7 +736,7 @@ mod tests {
         };
         Employer { id: EmployerId(1), name: "Lagos Foods Ltd".into(), status: EmployerStatus::Operating,
             roles: BTreeMap::from([(role.id, role)]), cash_reserve_minor: 0,
-            revenue_per_period_minor: 0, operating_cost_per_period_minor: 0, last_settled_period: 0 }
+            revenue_per_period_minor: 0, operating_cost_per_period_minor: 0, last_settled_period: 0, last_period_events: Vec::new() }
     }
 
     #[test]
