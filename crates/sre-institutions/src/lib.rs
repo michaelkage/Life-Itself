@@ -366,8 +366,12 @@ impl WorkforceState {
             payroll = staged.payroll_for(employer_id)?;
         }
 
-        let insolvent = available < operating_cost.saturating_add(payroll);
-        let reserve = if insolvent { 0 } else { available - operating_cost - payroll };
+        let total_cost = operating_cost.checked_add(payroll);
+        let insolvent = total_cost.is_none_or(|cost| available < cost);
+        let reserve = match total_cost {
+            Some(cost) if available >= cost => available - cost,
+            _ => 0,
+        };
         let employer = staged.employers.get_mut(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
         employer.cash_reserve_minor = reserve;
         employer.last_settled_period = period;
@@ -508,9 +512,12 @@ impl EnforcementState {
             } else { Err(InstitutionError::ConflictingEvent) };
         }
         let case = self.cases.get_mut(&case_id).ok_or(InstitutionError::UnknownEntity)?;
-        if case.status == CaseStatus::Closed || action.rationale.trim().is_empty() { return Err(InstitutionError::InvalidTransition); }
+        if case.status == CaseStatus::Closed || action.rationale.trim().is_empty()
+            || action.tick < case.opened_tick
+            || case.actions.last().is_some_and(|previous| action.tick < previous.tick)
+        { return Err(InstitutionError::InvalidTransition); }
         let agency = self.agencies.get(&case.agency).ok_or(InstitutionError::UnknownEntity)?;
-        let evidence_strength: u32 = case.evidence.values().map(|e| u32::from(e.strength_milli)).sum();
+        let evidence_strength: u32 = case.evidence.values().fold(0, |total, evidence| total.saturating_add(u32::from(evidence.strength_milli)));
         let authorized = match action.kind {
             EnforcementActionKind::InvestigationStarted | EnforcementActionKind::StopAndQuestion =>
                 agency.kind == AgencyKind::Police,
@@ -525,6 +532,8 @@ impl EnforcementState {
         };
         if !authorized { return Err(InstitutionError::UnauthorizedAction); }
         match action.kind {
+            EnforcementActionKind::Arrest if case.status != CaseStatus::Investigating =>
+                return Err(InstitutionError::InvalidTransition),
             EnforcementActionKind::Arrest if evidence_strength < 500 => return Err(InstitutionError::InsufficientEvidence),
             EnforcementActionKind::ChargeFiled if evidence_strength < 700 || case.status != CaseStatus::Arrested =>
                 return Err(InstitutionError::InsufficientEvidence),
@@ -878,6 +887,8 @@ mod tests {
             Err(InstitutionError::InsufficientEvidence));
         state.record_evidence(CaseId(2), CaseEvidence { id: EvidenceId(2), source: "cctv_9".into(),
             description: "Authenticated recording".into(), observed_tick: 2, strength_milli: 800 }).unwrap();
+        state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(20),
+            kind: EnforcementActionKind::InvestigationStarted, tick: 2, rationale: "Report assigned for investigation".into(), authority_reference: None }).unwrap();
         state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(21),
             kind: EnforcementActionKind::Arrest, tick: 3, rationale: "Evidence threshold met".into(), authority_reference: Some("warrant_12".into()) }).unwrap();
         state.record_action(CaseId(2), EnforcementAction { action_id: InstitutionEventId(22),
