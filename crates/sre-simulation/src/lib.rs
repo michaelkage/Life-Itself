@@ -824,10 +824,21 @@ impl SimulationRuntime {
                 // into ordinary goals. The threshold and category are catalog
                 // policy; no default need levels or clock-triggered jobs exist.
                 if let Some(catalog) = options.action_catalog {
-                    let needs = state.population.actions.state(*owner)
-                        .map(|action| action.needs.clone()).unwrap_or_default();
+                    let action_state = state.population.actions.state(*owner);
+                    let needs = action_state.map(|action| action.needs.clone()).unwrap_or_default();
+                    let inventory = action_state.map(|action| action.inventory.clone()).unwrap_or_default();
                     for (category, binding) in catalog.need_goal_bindings() {
                         let Some(level) = needs.get(&binding.need).copied() else { continue; };
+                        // Do not create another shopping goal while the NPC
+                        // already holds the configured quantity for that profile.
+                        if catalog.shopping_profile(category).is_some_and(|profile| {
+                            profile.acceptable_goods.iter().any(|good| {
+                                u64::from(inventory.get(&good.0).copied().unwrap_or(0))
+                                    >= profile.desired_units
+                            })
+                        }) {
+                            continue;
+                        }
                         if level < binding.threshold_milli { continue; }
                         let Some(npc) = state.population.npcs.get_mut(owner) else { continue; };
                         let already_active = npc.goals.iter().any(|goal| {
