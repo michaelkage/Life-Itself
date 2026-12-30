@@ -1818,10 +1818,14 @@ mod tests {
                 object_interaction_progress_per_tick_milli: 1_000,
                 ..PopulationTickOptions::empty()
             };
-            runtime.execute_population_tick_with_households(
+            if let Err(error) = runtime.execute_population_tick_with_households(
                 SimInstant::from_ticks(tick), &LodCadence::default(),
                 &BTreeMap::new(), &BTreeSet::new(), options,
-            ).unwrap();
+            ) {
+                let action_state = runtime.state().population.actions.state(NpcId(501));
+                let goals: Vec<_> = runtime.state().population.npcs[&NpcId(501)].goals.iter().cloned().collect();
+                panic!("shopping tick {tick} failed: {error:?}; action_state={action_state:?}; goals={goals:?}");
+            }
         }
         let receipt = runtime.state().economy.commerce.purchase_receipt(TransactionId(1_u64 << 59)).expect("completed inspection should trigger the autonomous purchase");
         assert_eq!(receipt.listing, GoodId(5));
