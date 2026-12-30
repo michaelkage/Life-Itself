@@ -1249,6 +1249,7 @@ mod tests {
             id: AccountId(2), currency, debit_balance: 0, allow_overdraft: false,
         }).unwrap();
         state.economy.register_employee_wallet(7, AccountId(2)).unwrap();
+        state.economy.register_employer_account(1, AccountId(1)).unwrap();
         let role = sre_institutions::JobRole {
             id: sre_institutions::RoleId(10),
             title: "Operator".into(),
