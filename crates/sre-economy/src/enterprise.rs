@@ -5,7 +5,7 @@
 //! automatic deliveries, or fabricated production runs.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::{
@@ -144,6 +144,8 @@ pub enum EnterpriseError {
     ArithmeticOverflow,
     #[error(transparent)]
     Economy(#[from] EconomyError),
+    #[error(transparent)]
+    Commerce(#[from] crate::CommerceError),
 }
 
 impl EnterpriseNetwork {
