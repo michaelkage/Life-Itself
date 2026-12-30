@@ -1116,6 +1116,8 @@ pub enum PopulationError {
     #[error("household obligation accounts use different currencies")] HouseholdCurrencyMismatch,
     #[error("household settlement batch must contain unique, non-empty IDs")] InvalidSettlementBatch,
     #[error(transparent)] Economy(#[from] sre_economy::EconomyError),
+    #[error(transparent)] Commerce(#[from] sre_economy::CommerceError),
+    #[error("shopping plan references a non-inspectable shopfront object")] InvalidShoppingShopfront,
     #[error(transparent)] Activity(#[from] ActivityError),
     #[error(transparent)] Action(#[from] ActionError),
     #[error(transparent)] Object(#[from] ObjectError),
