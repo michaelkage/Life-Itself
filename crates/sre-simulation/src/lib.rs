@@ -784,6 +784,9 @@ impl SimulationRuntime {
                             )?
                         };
                         state.economy.complete_shopping_goal(owner.0, goal_id.0, transaction_id)?;
+                        state.population.npcs.get_mut(owner)
+                            .ok_or(PopulationError::RosterMismatch)?
+                            .goals.update_progress(goal_id, 1_000, None)?;
                         let quantity = u32::try_from(receipt.units)
                             .map_err(|_| PopulationError::InventoryQuantityOverflow)?;
                         state.population.actions.deliver_inventory(
