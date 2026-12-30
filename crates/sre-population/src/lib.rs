@@ -706,6 +706,12 @@ impl HouseholdLedger {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PopulationState { pub npcs: BTreeMap<NpcId, NpcRecord>, pub activities: NpcActivityLedger, pub actions: ActionRuntime, pub objects: WorldObjectLedger, pub travel_purposes: BTreeMap<u64, TravelPurpose>, pub social_trust: SocialTrustLedger, pub routines: RoutineBook, pub routine_plans: RoutinePlanBook, pub routine_executions: RoutineExecutionLedger, pub travel: TravelLedger, pub presence: PresenceLedger, pub households: HouseholdLedger, pub schedule_history: BTreeMap<SimInstant, PopulationSchedule> }
+const OBJECT_ACTIVITY_ID_PREFIX: u64 = 1_u64 << 63;
+
+fn object_activity_id(reservation_id: u64) -> u64 {
+    OBJECT_ACTIVITY_ID_PREFIX | reservation_id
+}
+
 impl PopulationState {
     pub fn roster(&self) -> BTreeSet<NpcId> { self.npcs.values().filter(|npc| npc.alive).map(|npc| npc.id).collect() }
 
@@ -794,7 +800,7 @@ impl PopulationState {
         staged_objects.begin_approach(owner, tick)?;
         let mut staged_activities = self.activities.clone();
         staged_activities.begin(NpcActivity {
-            id: reservation.id, owner, kind: activity_kind, status: ActivityStatus::Approaching,
+            id: object_activity_id(reservation.id), owner, kind: activity_kind, status: ActivityStatus::Approaching,
             purpose, started_tick: tick, last_progress_tick: tick,
             location: Some(location), destination: None, progress_milli: 0,
             participants: BTreeSet::new(),
@@ -834,7 +840,7 @@ impl PopulationState {
         staged_objects.begin_approach(owner, tick)?;
         let mut staged_activities = self.activities.clone();
         staged_activities.begin(NpcActivity {
-            id: reservation.id,
+            id: object_activity_id(reservation.id),
             owner,
             kind: activity_kind,
             status: ActivityStatus::Approaching,
