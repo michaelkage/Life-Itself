@@ -16,7 +16,7 @@ use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{AttendanceRecord, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WorkforceEvent};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
-use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, PresenceStatus, InteractionCapability, WorldObjectId, WorldObjectKind, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
+use sre_population::{ActionCatalog, ActionEvent, ActivityPurpose, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, PresenceStatus, InteractionCapability, WorldObjectId, WorldObjectKind, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SimulationState {
@@ -776,26 +776,53 @@ impl SimulationRuntime {
                 } else { None };
                 if let Some((choice, category)) = choice_and_category {
                     if let Some(catalog) = options.action_catalog {
-                        let object_capability = catalog.object_target_for_goal(&category);
-                        if let (Some(_), Some(positions)) = (object_capability, options.object_positions) {
-                            if let Some(position) = positions.get(owner).copied() {
-                                if state.population.activities.active(*owner).is_none() {
-                                    match state.population.identify_object_for_active_goal(*owner, choice.goal_id, position, target_tick, catalog) {
+                        if let Some(profile) = catalog.shopping_profile(&category).cloned() {
+                            if state.population.activities.active(*owner).is_none() {
+                                if let Some(plan) = state.economy.plan_shopping_for_goal(
+                                    owner.0, choice.goal_id.0, &profile,
+                                )? {
+                                    let object_id = WorldObjectId(plan.world_object_id);
+                                    let object = state.population.objects.get(object_id)
+                                        .ok_or(ObjectError::UnknownObject(object_id))?;
+                                    if object.kind != WorldObjectKind::ServicePoint
+                                        || object.location.0 != plan.location_id
+                                        || !object.capabilities.contains(&InteractionCapability::Inspect)
+                                    {
+                                        return Err(PopulationError::InvalidShoppingShopfront);
+                                    }
+                                    match state.population.identify_specific_object_and_approach(
+                                        *owner, object_id, InteractionCapability::Inspect,
+                                        ActivityPurpose::Goal(choice.goal_id), target_tick,
+                                    ) {
                                         Ok(_) => {},
-                                        Err(PopulationError::Object(ObjectError::NoUsableObject(_))) => {},
+                                        Err(PopulationError::Object(ObjectError::NoLongerUsable(_)))
+                                            | Err(PopulationError::Object(ObjectError::ReservationLost(_))) => {},
                                         Err(error) => return Err(error),
                                     }
                                 }
                             }
-                        } else if object_capability.is_none() {
-                            let can_plan = state.population.actions.state(*owner)
-                                .is_some_and(|action| action.active.is_none() && action.plan.is_none());
-                            if can_plan {
-                                if let Some(targets) = catalog.target_for_goal(&category) {
-                                    match state.population.plan_npc_actions(*owner, choice.goal_id, targets, target_tick, catalog, 256) {
-                                        Ok(_) => {},
-                                        Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
-                                        Err(error) => return Err(error),
+                        } else {
+                            let object_capability = catalog.object_target_for_goal(&category);
+                            if let (Some(_), Some(positions)) = (object_capability, options.object_positions) {
+                                if let Some(position) = positions.get(owner).copied() {
+                                    if state.population.activities.active(*owner).is_none() {
+                                        match state.population.identify_object_for_active_goal(*owner, choice.goal_id, position, target_tick, catalog) {
+                                            Ok(_) => {},
+                                            Err(PopulationError::Object(ObjectError::NoUsableObject(_))) => {},
+                                            Err(error) => return Err(error),
+                                        }
+                                    }
+                                }
+                            } else if object_capability.is_none() {
+                                let can_plan = state.population.actions.state(*owner)
+                                    .is_some_and(|action| action.active.is_none() && action.plan.is_none());
+                                if can_plan {
+                                    if let Some(targets) = catalog.target_for_goal(&category) {
+                                        match state.population.plan_npc_actions(*owner, choice.goal_id, targets, target_tick, catalog, 256) {
+                                            Ok(_) => {},
+                                            Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
+                                            Err(error) => return Err(error),
+                                        }
                                     }
                                 }
                             }
