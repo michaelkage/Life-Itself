@@ -108,7 +108,6 @@ pub struct ShiftWageSettlementCommand {
     pub person: PersonId,
     pub worked_minutes: u32,
     pub attendance_event_id: InstitutionEventId,
-    pub employer_account: sre_economy::AccountId,
     pub wage_transaction: TransactionId,
     pub period: u64,
 }
@@ -468,7 +467,7 @@ impl SimulationRuntime {
     ) -> Result<(TickCommit, PayrollSettlementEvent), AtomicTickError<CommerceTickError>> {
         let ShiftWageSettlementCommand {
             shift, person, worked_minutes, attendance_event_id,
-            employer_account, wage_transaction, period,
+            wage_transaction, period,
         } = command;
         if attendance_event_id.0 == 0 || attendance_event_id.0 >= (1_u64 << 58)
             || wage_transaction.0 == 0 || wage_transaction.0 >= (1_u64 << 58)
@@ -487,7 +486,7 @@ impl SimulationRuntime {
                 attendance_event_id: attendance_event_id.0,
                 transaction: wage_transaction,
                 person: attendance.person.0,
-                employer_account,
+                employer: attendance.employer.0,
                 worked_minutes: attendance.worked_minutes,
                 hourly_wage_minor: attendance.hourly_wage_minor,
                 period,
@@ -1285,7 +1284,7 @@ mod tests {
         let mut runtime = SimulationRuntime::new(state, SimInstant::from_ticks(1));
         let command = ShiftWageSettlementCommand {
             shift: ShiftId(4), person: PersonId(7), worked_minutes: 60,
-            attendance_event_id: InstitutionEventId(500), employer_account: AccountId(1),
+            attendance_event_id: InstitutionEventId(500),
             wage_transaction: TransactionId(501), period: 1,
         };
         let (commit, settlement) = runtime.execute_work_shift_clock_out_and_pay(
