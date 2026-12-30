@@ -37,15 +37,14 @@ Actual wages now have a separate attendance-backed path. `WorkforceState::record
 
 The existing commerce quote is read-only and exact-target object reservation is available. The household API now adds shared wallet and budget constraints. The enterprise network can replenish real shop stock. These foundations are deliberately separate so the simulation composition root can stage them atomically.
 
-The physical transaction portion of the lifecycle is now available through journaled NPC purchase-and-deliver methods, including a household-budget-aware variant. The remaining autonomous decision and consumption work is:
+The Rust population decision loop now connects configured need goals to explicit shopping profiles. When measured need pressure crosses its configured threshold, it selects the cheapest currently affordable shopfront for an explicitly acceptable good, persists the exact quote against the goal, reserves that exact ServicePoint and approaches it. After the host reports physical arrival, the NPC completes inspection; only then does the same atomic population tick settle the sale, apply household budget limits where registered, deliver inventory, clear the shopping intent and complete the shopping goal. A durable transaction allocator and replay receipts prevent duplicate purchase/delivery. The remaining lifecycle requirement is to configure the separate consumption action for each relevant good:
 
-1. Bind explicit need categories to acceptable `GoodId` sets and desired quantities; never infer that a particular product satisfies a need.
-2. When a configured measured need crosses its threshold, create or retain a shopping goal and persist the selected quote against that goal.
-3. Reserve and approach the exact selected shop object; keep physical arrival and inspection host-authoritative.
-4. After inspection, execute the purchase in the whole-tick transaction using the household budget/wallet where applicable. `execute_npc_shop_purchase_and_deliver` and `execute_npc_household_shop_purchase_and_deliver` provide the atomic settlement boundary.
-5. The same tick delivers the purchased quantity to NPC inventory with an idempotent delivery receipt and journal event.
-6. Follow snapshots already expose the resulting inventory; expose selected quote and shopping-goal state as well.
-7. Consume goods only through a separate declared action effect. A purchase alone must never reduce a need value.
+1. Bind each shopping goal category to an explicit `CommerceNeedProfile` listing acceptable `GoodId` values and desired quantity. The simulation never guesses which product satisfies a need.
+2. Configure a distinct consumption action with `InventoryEffectKind::Consume` for the exact good/quantity and a separate `NeedEffect` for the need it satisfies. Its precondition can use the automatically maintained `inventory/{good_id}/available` fact.
+3. The need-driven planner selects and persists one exact shop quote, reserves the exact shop object and approaches it. Physical arrival and inspection remain host-authoritative.
+4. On completed inspection, the whole-tick transaction settles the purchase, decrements shop stock, records the sale and delivers the purchased quantity to NPC inventory. Household members additionally require an available category budget.
+5. The follow observation exposes the selected quote before purchase and the resulting inventory/action/need state after purchase and consumption.
+6. The consumption action alone removes goods and changes need levels. A purchase alone never satisfies a need.
 
 ## Cross-system invariants
 
