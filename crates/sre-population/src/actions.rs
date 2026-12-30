@@ -275,6 +275,8 @@ pub struct NpcActionState {
     pub completed_executions: BTreeSet<u64>,
     #[serde(default)]
     pub applied_object_events: BTreeSet<(u64, u64)>,
+    #[serde(default)]
+    pub applied_inventory_deliveries: BTreeMap<u64, (u64, u32)>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -364,6 +366,36 @@ impl ActionRuntime {
         let state = self.npcs.entry(owner).or_default();
         if state.active.is_some() || state.plan.is_some() { return Err(ActionError::StateInUse(owner)); }
         state.inventory = inventory;
+        Ok(())
+    }
+
+    /// Delivers purchased goods to an NPC inventory after a settled sale.
+    /// The sale transaction ID prevents duplicate delivery on replay.
+    pub fn deliver_inventory(
+        &mut self,
+        owner: NpcId,
+        event_id: u64,
+        item_id: u64,
+        quantity: u32,
+    ) -> Result<(), ActionError> {
+        if event_id == 0 || item_id == 0 || quantity == 0 {
+            return Err(ActionError::InvalidInventoryEffect);
+        }
+        let state = self.npcs.entry(owner).or_default();
+        if let Some(previous) = state.applied_inventory_deliveries.get(&event_id) {
+            return if *previous == (item_id, quantity) {
+                Ok(())
+            } else {
+                Err(ActionError::InvalidInventoryEffect)
+            };
+        }
+        let mut staged = state.clone();
+        let current = staged.inventory.get(&item_id).copied().unwrap_or(0);
+        let next = current.checked_add(quantity)
+            .ok_or(ActionError::InventoryOverflow(item_id))?;
+        staged.inventory.insert(item_id, next);
+        staged.applied_inventory_deliveries.insert(event_id, (item_id, quantity));
+        *state = staged;
         Ok(())
     }
 
