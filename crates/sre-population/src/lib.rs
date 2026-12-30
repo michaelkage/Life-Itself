@@ -804,6 +804,53 @@ impl PopulationState {
         Ok(reservation)
     }
 
+    /// Reserves and approaches the exact object selected by an upstream
+    /// planner. Physical arrival remains host-authoritative.
+    pub fn identify_specific_object_and_approach(
+        &mut self,
+        owner: NpcId,
+        object_id: WorldObjectId,
+        capability: InteractionCapability,
+        purpose: ActivityPurpose,
+        tick: SimInstant,
+    ) -> Result<ObjectReservation, PopulationError> {
+        if !self.roster().contains(&owner) {
+            return Err(PopulationError::RosterMismatch);
+        }
+        if self.activities.active(owner).is_some() {
+            return Err(PopulationError::NpcAlreadyOccupied(owner));
+        }
+        let mut staged_objects = self.objects.clone();
+        let reservation = staged_objects.reserve_exact(owner, object_id, capability, tick)?;
+        let object = staged_objects.get(object_id).ok_or(ObjectError::UnknownObject(object_id))?;
+        let location = object.location;
+        let activity_kind = match capability {
+            InteractionCapability::Sit => ActivityKind::Resting,
+            InteractionCapability::Work => ActivityKind::Working,
+            InteractionCapability::Take => ActivityKind::Shopping,
+            InteractionCapability::EnterVehicle => ActivityKind::Custom,
+            _ => ActivityKind::Custom,
+        };
+        staged_objects.begin_approach(owner, tick)?;
+        let mut staged_activities = self.activities.clone();
+        staged_activities.begin(NpcActivity {
+            id: reservation.id,
+            owner,
+            kind: activity_kind,
+            status: ActivityStatus::Approaching,
+            purpose,
+            started_tick: tick,
+            last_progress_tick: tick,
+            location: Some(location),
+            destination: None,
+            progress_milli: 0,
+            participants: BTreeSet::new(),
+        })?;
+        self.objects = staged_objects;
+        self.activities = staged_activities;
+        Ok(reservation)
+    }
+
     /// Resolves an active goal's declared object capability and selects a
     /// usable target. No object type is guessed from a routine label.
     pub fn identify_object_for_active_goal(
