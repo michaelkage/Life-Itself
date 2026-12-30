@@ -740,9 +740,9 @@ impl SimulationRuntime {
                     record.goals.iter()
                         .filter(|goal| goal.status == GoalStatus::Active)
                         .find_map(|goal| state.economy.shopping_plan_for_goal(owner.0, goal.id.0)
-                            .cloned().map(|plan| (goal.id, plan)))
+                            .cloned().map(|plan| (goal.id, goal.created_tick, plan)))
                 });
-                if let Some((goal_id, plan)) = shopping_plan {
+                if let Some((goal_id, goal_created_tick, plan)) = shopping_plan {
                     let object_id = WorldObjectId(plan.world_object_id);
                     let object = state.population.objects.get(object_id)
                         .ok_or(ObjectError::UnknownObject(object_id))?;
@@ -761,6 +761,7 @@ impl SimulationRuntime {
                         event.object == object_id
                             && event.capability == InteractionCapability::Inspect
                             && event.kind == sre_population::ObjectEventKind::Completed
+                            && event.tick > goal_created_tick
                             && event.tick <= target_tick
                     });
                     if physically_present && inspected {
