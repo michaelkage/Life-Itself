@@ -133,6 +133,18 @@ impl WorkShift {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttendanceRecord {
+    pub event_id: InstitutionEventId,
+    pub shift: ShiftId,
+    pub person: PersonId,
+    pub employer: EmployerId,
+    pub role: RoleId,
+    pub tick: u64,
+    pub worked_minutes: u32,
+    pub hourly_wage_minor: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum WorkforceEvent {
     EmployerRegistered { employer: EmployerId },
     Hired { employer: EmployerId, person: PersonId, role: RoleId, tick: u64 },
@@ -140,6 +152,7 @@ pub enum WorkforceEvent {
     ShiftAssigned { shift: ShiftId, person: PersonId },
     ClockedIn { shift: ShiftId, person: PersonId, tick: u64 },
     ClockedOut { shift: ShiftId, person: PersonId, tick: u64 },
+    AttendanceRecorded { attendance: AttendanceRecord },
     LaidOff { employer: EmployerId, person: PersonId, role: RoleId, tick: u64, reason: String },
     EmployerClosed { employer: EmployerId, tick: u64 },
     PeriodSettled {
@@ -154,6 +167,8 @@ pub struct WorkforceState {
     employees: BTreeMap<PersonId, Employee>,
     shifts: BTreeMap<ShiftId, WorkShift>,
     processed_events: BTreeSet<InstitutionEventId>,
+    #[serde(default)]
+    attendance: BTreeMap<InstitutionEventId, AttendanceRecord>,
 }
 
 impl WorkforceState {
@@ -242,6 +257,62 @@ impl WorkforceState {
             return Err(InstitutionError::InvalidTransition);
         }
         Ok(WorkforceEvent::ClockedOut { shift: shift_id, person, tick })
+    }
+
+    /// Clocks an assigned employee out using host-confirmed worked minutes.
+    /// The attendance event ID is the stable wage-accrual identity.
+    pub fn record_attendance(
+        &mut self,
+        event_id: InstitutionEventId,
+        shift_id: ShiftId,
+        person: PersonId,
+        tick: u64,
+        worked_minutes: u32,
+    ) -> Result<(AttendanceRecord, Vec<WorkforceEvent>), InstitutionError> {
+        if event_id.0 == 0 || worked_minutes == 0 {
+            return Err(InstitutionError::InvalidValue);
+        }
+        if let Some(previous) = self.attendance.get(&event_id) {
+            return if previous.shift == shift_id && previous.person == person
+                && previous.tick == tick && previous.worked_minutes == worked_minutes {
+                Ok((previous.clone(), vec![WorkforceEvent::AttendanceRecorded {
+                    attendance: previous.clone(),
+                }]))
+            } else {
+                Err(InstitutionError::ConflictingEvent)
+            };
+        }
+        let shift = self.shifts.get(&shift_id).ok_or(InstitutionError::UnknownEntity)?;
+        let employee = self.employees.get(&person).ok_or(InstitutionError::UnknownEntity)?;
+        if employee.status != EmploymentStatus::Active
+            || shift.employer != employee.employer || shift.role != employee.role
+            || !shift.assigned.contains(&person) || !shift.clocked_in.contains(&person)
+            || tick < shift.starts_at
+        {
+            return Err(InstitutionError::InvalidTransition);
+        }
+        let employer = self.employers.get(&employee.employer)
+            .ok_or(InstitutionError::UnknownEntity)?;
+        let role = employer.roles.get(&employee.role)
+            .ok_or(InstitutionError::UnknownEntity)?;
+        let attendance = AttendanceRecord {
+            event_id, shift: shift_id, person, employer: employee.employer,
+            role: employee.role, tick, worked_minutes,
+            hourly_wage_minor: role.hourly_wage_minor,
+        };
+        let mut staged = self.clone();
+        let clock_out = staged.clock_out(shift_id, person, tick)?;
+        staged.attendance.insert(event_id, attendance.clone());
+        let events = vec![
+            clock_out,
+            WorkforceEvent::AttendanceRecorded { attendance: attendance.clone() },
+        ];
+        *self = staged;
+        Ok((attendance, events))
+    }
+
+    pub fn attendance(&self, event_id: InstitutionEventId) -> Option<&AttendanceRecord> {
+        self.attendance.get(&event_id)
     }
 
     /// Reduces funded headcount and lays off the most recently hired active
