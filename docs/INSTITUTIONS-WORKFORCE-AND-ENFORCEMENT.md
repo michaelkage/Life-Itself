@@ -36,9 +36,7 @@ provides a read-only deterministic quote from an explicit need profile: it
 filters registered shopfronts to acceptable goods, checks live stock, wallet
 currency and affordability, then chooses the lowest unit price with stable
 shopfront/listing tie-breaks. It may quote an affordable partial quantity and
-does not reserve stock or mutate money. The caller must still connect the quote
-to goal creation, purposeful travel, physical inspection, purchase execution,
-and a separate consumption action with declared need effects.
+does not reserve stock or mutate money. The caller must still connect the quote to goal creation and purposeful travel. After physical inspection, `execute_npc_shop_purchase_and_deliver` commits the sale and purchased quantity into NPC inventory in one tick; `execute_npc_household_shop_purchase_and_deliver` additionally checks the household shared wallet and category budget. Both expose separate sale and inventory-delivery journal events. A separate consumption action with declared need effects is still required; purchasing never satisfies a need by itself.
 
 The engine does not invent buyers, sales, production, deliveries or market
 shocks; those enter through observed or explicitly simulated events. Production,
@@ -52,8 +50,10 @@ future integrations.
 - Hiring is rejected when a role has no funded position or the employer is not
   operating.
 - Shifts are explicit simulation-time intervals with capacity, role matching,
-  assignment and clock-in/clock-out state. The system never teleports an NPC to
-  work or dispatches a scheduled NPC job.
+  assignment and clock-in/clock-out state. `WorkforceState::record_attendance`
+  requires a currently clocked-in employee and host-confirmed worked minutes,
+  then records a replay-safe attendance event. The system never teleports an NPC
+  to work or dispatches a scheduled NPC job.
 - Period settlement compares revenue plus reserves against operating costs and
   payroll. If the employer cannot afford its workforce, it cuts funded positions
   deterministically, selecting the highest payroll savings and then the newest
@@ -61,12 +61,7 @@ future integrations.
 - A closure can terminate the employer's operation and records layoffs for its
   active workforce. Reopening/hiring requires a new explicit state transition.
 
-Amounts are integer minor currency units. Payroll is calculated from hourly wage
-and contracted minutes, avoiding floating-point drift. Period settlement is
-monotonic, replay-stable and staged before publication. Repeating a committed
-period returns the original settlement and layoff outcomes instead of charging
-payroll or stress twice. Funded positions can be increased explicitly when an
-employer recovers.
+Amounts are integer minor currency units. Projected payroll affordability is calculated from hourly wage and contracted minutes, avoiding floating-point drift. Separately, `Economy::settle_attendance_wage` pays the employee's registered ledger wallet from the employer account using the exact worked minutes in a confirmed attendance record. `SimulationRuntime::execute_work_shift_clock_out_and_pay` commits clock-out, attendance, wage transfer and payroll receipt in one atomic journaled tick. Attendance IDs prevent duplicate pay and failed settlement rolls back the clock-out. Period viability settlement is monotonic, replay-stable and staged before publication. Repeating a committed period returns the original settlement and layoff outcomes instead of charging payroll or stress twice. Funded positions can be increased explicitly when an employer recovers.
 
 ## Public agencies and due-process enforcement
 
