@@ -11,6 +11,8 @@ use sre_config::GameplayConfig;
 
 mod commerce;
 mod household;
+mod enterprise;
+pub use enterprise::{BusinessClosure, BusinessStatus, DeliveryId, EnterpriseError, EnterpriseNetwork, ProductionEventId, ProductionReceipt, ProductionRecipe, ProductionSite, ProductionSiteId, RecipeId, Supplier, SupplierId, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId};
 pub use household::{BudgetEnvelope, Household, HouseholdError, HouseholdId, HouseholdMember, HouseholdPersonId, HouseholdRegistry};
 pub use commerce::{CommerceError, CommerceListing, CommerceMarket, CommerceNeedProfile, CommerceShopfront, GoodId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan};
 
@@ -222,6 +224,8 @@ pub struct Economy {
     pub commerce: CommerceMarket,
     #[serde(default)]
     pub(crate) households: HouseholdRegistry,
+    #[serde(default)]
+    pub(crate) enterprises: EnterpriseNetwork,
     properties: BTreeMap<AssetId, PropertyListing>,
     property_owners: BTreeMap<AssetId, OwnedProperty>,
     businesses: BTreeMap<AssetId, Business>,
