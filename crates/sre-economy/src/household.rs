@@ -296,7 +296,7 @@ impl Economy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CurrencyCode, LedgerAccount};
+    use crate::{CommerceListing, CommerceShopfront, CurrencyCode, LedgerAccount};
 
     #[test]
     fn household_members_share_one_wallet_and_budgets_are_replay_safe() {
@@ -304,6 +304,10 @@ mod tests {
         let currency = CurrencyCode::new("NGN").unwrap();
         economy.ledger.create_account(LedgerAccount {
             id: AccountId(20), currency, debit_balance: 50_000, allow_overdraft: false,
+        }).unwrap();
+        economy.ledger.create_account(LedgerAccount {
+            id: AccountId(21), currency: CurrencyCode::new("NGN").unwrap(),
+            debit_balance: 0, allow_overdraft: true,
         }).unwrap();
         let household = Household {
             id: HouseholdId(1),
@@ -320,6 +324,16 @@ mod tests {
         economy.register_household(household).unwrap();
         assert_eq!(economy.commerce.customer_account(10), Some(AccountId(20)));
         assert_eq!(economy.commerce.customer_account(11), Some(AccountId(20)));
+        economy.commerce.register_listing(CommerceListing {
+            id: crate::GoodId(5), seller: 99, seller_account: AccountId(21),
+            name: "Rice".into(), currency: CurrencyCode::new("NGN").unwrap(),
+            base_unit_price_minor: 1_000, available_units: 10,
+            max_elasticity_bps: 0, fulfilled_demand_units: 0,
+        }).unwrap();
+        economy.register_shopfront(CommerceShopfront {
+            id: 5, world_object_id: 50, location_id: 60,
+            listings: [crate::GoodId(5)].into_iter().collect(),
+        }).unwrap();
         economy.households.set_budget(HouseholdId(1), "food", 10_000).unwrap();
         economy.households.record_spend(
             HouseholdId(1), HouseholdPersonId(10), TransactionId(90), "food", 3_000, 1,
@@ -331,5 +345,21 @@ mod tests {
             economy.households.available_budget(HouseholdId(1), HouseholdPersonId(11), "food").unwrap(),
             Some(7_000),
         );
+        let receipt = economy.purchase_for_household(HouseholdPurchaseRequest {
+            transaction: TransactionId(91),
+            person: HouseholdPersonId(11),
+            shopfront: 5,
+            listing: crate::GoodId(5),
+            units: 2,
+            category: "food".into(),
+            period: 1,
+        }).unwrap();
+        assert_eq!(receipt.total_minor, 2_000);
+        assert_eq!(economy.ledger.account(AccountId(20)).unwrap().debit_balance, 48_000);
+        assert_eq!(
+            economy.households.available_budget(HouseholdId(1), HouseholdPersonId(10), "food").unwrap(),
+            Some(5_000),
+        );
+        assert_eq!(economy.commerce.listing(crate::GoodId(5)).unwrap().available_units, 8);
     }
 }
