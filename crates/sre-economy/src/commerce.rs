@@ -538,7 +538,7 @@ mod tests {
     fn shopping_quote_selects_cheapest_affordable_physical_shopfront() {
         let mut economy = funded_economy();
         economy.register_customer_wallet(7, AccountId(2)).unwrap();
-        economy.register_listing(CommerceListing {
+        economy.commerce.register_listing(CommerceListing {
             id: GoodId(2), seller: 10, seller_account: AccountId(1),
             name: "Rice small bag".into(), currency: CurrencyCode::new("NGN").unwrap(),
             base_unit_price_minor: 20_000, available_units: 20,
