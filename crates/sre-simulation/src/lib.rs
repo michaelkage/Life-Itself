@@ -734,6 +734,80 @@ impl SimulationRuntime {
             }
             let mut goal_choices = Vec::new();
             for owner in schedule.owners_due(PopulationSubsystem::Decisions) {
+                // A persisted shopping intention settles only after the exact
+                // selected service point was inspected and host presence confirms
+                // the NPC is still at that shop. No timer or simulated arrival.
+                let shopping_plan = state.population.npcs.get(owner).and_then(|record| {
+                    record.goals.iter()
+                        .filter(|goal| goal.status == GoalStatus::Active)
+                        .find_map(|goal| state.economy.shopping_plan_for_goal(owner.0, goal.id.0)
+                            .cloned().map(|plan| (goal.id, plan)))
+                });
+                if let Some((goal_id, plan)) = shopping_plan {
+                    let object_id = WorldObjectId(plan.world_object_id);
+                    let object = state.population.objects.get(object_id)
+                        .ok_or(ObjectError::UnknownObject(object_id))?;
+                    if object.kind != WorldObjectKind::ServicePoint
+                        || object.location.0 != plan.location_id
+                        || !object.capabilities.contains(&InteractionCapability::Inspect)
+                    {
+                        return Err(PopulationError::InvalidShoppingShopfront);
+                    }
+                    let physically_present = state.population.presence.get(*owner).is_some_and(|presence| {
+                        presence.status == PresenceStatus::AtLocation
+                            && presence.location.0 == plan.location_id
+                            && presence.updated_tick <= target_tick
+                    });
+                    let inspected = state.population.objects.events(*owner).any(|event| {
+                        event.object == object_id
+                            && event.capability == InteractionCapability::Inspect
+                            && event.kind == sre_population::ObjectEventKind::Completed
+                            && event.tick <= target_tick
+                    });
+                    if physically_present && inspected {
+                        let transaction_id = state.economy.allocate_autonomous_purchase_transaction()?;
+                        let receipt = if let Some(household) = state.economy.household_registry()
+                            .household_for(sre_economy::HouseholdPersonId(owner.0)).cloned()
+                        {
+                            state.economy.purchase_for_household(HouseholdPurchaseRequest {
+                                transaction: transaction_id,
+                                person: sre_economy::HouseholdPersonId(owner.0),
+                                shopfront: plan.shopfront,
+                                listing: plan.listing,
+                                units: plan.units,
+                                category: plan.category.clone(),
+                                period: household.current_period,
+                            })?
+                        } else {
+                            state.economy.purchase_at_shopfront(
+                                transaction_id, owner.0, plan.shopfront, plan.listing, plan.units,
+                            )?
+                        };
+                        state.economy.complete_shopping_goal(owner.0, goal_id.0, transaction_id)?;
+                        let quantity = u32::try_from(receipt.units)
+                            .map_err(|_| PopulationError::InvalidGoalScale)?;
+                        state.population.actions.deliver_inventory(
+                            *owner, transaction_id.0, plan.listing.0, quantity,
+                        )?;
+                        let transaction = state.economy.ledger.transaction(transaction_id)
+                            .ok_or(PopulationError::Commerce(sre_economy::CommerceError::ConflictingShoppingIntent))?
+                            .clone();
+                        let sale = CommerceSaleEvent { receipt, transaction };
+                        let delivery = CommerceInventoryDeliveryEvent {
+                            npc: *owner, listing: plan.listing, quantity, transaction: transaction_id,
+                        };
+                        events.push(EventRecord {
+                            id: sre_core::EventId::new((1_u64 << 62) | transaction_id.0),
+                            order: event_order(target_tick, 20, sre_core::EntityId::new(owner.0), 0),
+                            payload: SimulationEvent::CommerceSale(sale),
+                        });
+                        events.push(EventRecord {
+                            id: sre_core::EventId::new((1_u64 << 60) | transaction_id.0),
+                            order: event_order(target_tick, 21, sre_core::EntityId::new(owner.0), 0),
+                            payload: SimulationEvent::CommerceInventoryDelivery(delivery),
+                        });
+                    }
+                }
                 // A completed Sit/Work interaction may leave the NPC physically
                 // occupying its object. Do not start another goal until host
                 // movement or an explicit vacate event ends that occupancy.
