@@ -23,6 +23,8 @@ The economy now owns an `EnterpriseNetwork` containing suppliers, production sit
 - Finished stock can be moved from a production site into an explicitly registered shopfront listing through `restock_shopfront_from_site`; the commerce restock receipt prevents duplicate public stock.
 - A production site can be explicitly closed with a tick and reason. Closed sites cannot order/deliver/produce through the operating-only paths.
 
+Production currently models recipe-driven stock conversion, but does not yet debit configured per-unit operating costs from the site treasury or automatically close a site from insolvency. Those financial transitions must be connected to explicit cost accounts and the employer viability ledger before closures can be inferred from cash flow.
+
 All stock changes are concrete and inspectable. No supplier deliveries, production batches, customer sales or business closures are generated in the background.
 
 ## Workforce and wages
