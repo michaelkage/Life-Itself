@@ -13,7 +13,7 @@ pub struct WageSettlementRequest {
     pub attendance_event_id: u64,
     pub transaction: TransactionId,
     pub person: u64,
-    pub employer_account: AccountId,
+    pub employer: u64,
     pub worked_minutes: u32,
     pub hourly_wage_minor: u64,
     pub period: u64,
@@ -25,6 +25,7 @@ pub struct WageReceipt {
     pub transaction: TransactionId,
     pub person: u64,
     pub employee_account: AccountId,
+    pub employer: u64,
     pub employer_account: AccountId,
     pub worked_minutes: u32,
     pub hourly_wage_minor: u64,
@@ -35,6 +36,7 @@ pub struct WageReceipt {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PayrollMarket {
     employee_wallets: BTreeMap<u64, AccountId>,
+    employer_accounts: BTreeMap<u64, AccountId>,
     settlements: BTreeMap<u64, (WageSettlementRequest, WageReceipt)>,
 }
 
@@ -44,6 +46,8 @@ pub enum PayrollError {
     InvalidAccount,
     #[error("employee wallet is not registered")]
     UnknownEmployeeWallet,
+    #[error("employer settlement account is not registered")]
+    UnknownEmployerAccount,
     #[error("attendance event, worked minutes or wage is invalid")]
     InvalidAttendance,
     #[error("wage rounds to zero minor currency units")]
@@ -81,13 +85,26 @@ impl Economy {
         Ok(())
     }
 
+    pub fn register_employer_account(
+        &mut self,
+        employer: u64,
+        account: AccountId,
+    ) -> Result<(), PayrollError> {
+        if employer == 0 || self.ledger.account(account).is_none()
+            || self.payroll.employer_accounts.contains_key(&employer) {
+            return Err(PayrollError::InvalidAccount);
+        }
+        self.payroll.employer_accounts.insert(employer, account);
+        Ok(())
+    }
+
     /// Pays only explicitly recorded worked minutes. The attendance event ID
     /// is the idempotency key; no shift schedule is interpreted as attendance.
     pub fn settle_attendance_wage(
         &mut self,
         request: WageSettlementRequest,
     ) -> Result<WageReceipt, PayrollError> {
-        if request.attendance_event_id == 0 || request.person == 0
+        if request.attendance_event_id == 0 || request.person == 0 || request.employer == 0
             || request.worked_minutes == 0 || request.hourly_wage_minor == 0
         {
             return Err(PayrollError::InvalidAttendance);
@@ -101,11 +118,13 @@ impl Economy {
         }
         let employee_account = self.payroll.employee_wallet(request.person)
             .ok_or(PayrollError::UnknownEmployeeWallet)?;
-        if employee_account == request.employer_account {
+        let employer_account = self.payroll.employer_accounts.get(&request.employer).copied()
+            .ok_or(PayrollError::UnknownEmployerAccount)?;
+        if employee_account == employer_account {
             return Err(PayrollError::InvalidAccount);
         }
-        let employer = self.ledger.account(request.employer_account)
-            .ok_or(EconomyError::UnknownAccount(request.employer_account))?;
+        let employer = self.ledger.account(employer_account)
+            .ok_or(EconomyError::UnknownAccount(employer_account))?;
         let employee = self.ledger.account(employee_account)
             .ok_or(EconomyError::UnknownAccount(employee_account))?;
         if employer.currency != employee.currency {
@@ -124,7 +143,7 @@ impl Economy {
             memo: format!("wage payment for person {}", request.person),
             postings: vec![
                 Posting { account: employee_account, side: Side::Debit, amount_minor: amount_i64 },
-                Posting { account: request.employer_account, side: Side::Credit, amount_minor: amount_i64 },
+                Posting { account: employer_account, side: Side::Credit, amount_minor: amount_i64 },
             ],
         })?;
         let receipt = WageReceipt {
@@ -132,7 +151,8 @@ impl Economy {
             transaction: request.transaction,
             person: request.person,
             employee_account,
-            employer_account: request.employer_account,
+            employer: request.employer,
+            employer_account,
             worked_minutes: request.worked_minutes,
             hourly_wage_minor: request.hourly_wage_minor,
             amount_minor: amount,
@@ -166,11 +186,12 @@ mod tests {
             debit_balance: 0, allow_overdraft: false,
         }).unwrap();
         economy.register_employee_wallet(7, AccountId(2)).unwrap();
+        economy.register_employer_account(1, AccountId(1)).unwrap();
         let request = WageSettlementRequest {
             attendance_event_id: 90,
             transaction: TransactionId(91),
             person: 7,
-            employer_account: AccountId(1),
+            employer: 1,
             worked_minutes: 120,
             hourly_wage_minor: 250_000,
             period: 4,
