@@ -58,6 +58,7 @@ pub struct ProductionSite {
     pub id: ProductionSiteId,
     pub name: String,
     pub treasury_account: AccountId,
+    pub operating_cost_account: AccountId,
     pub inventory: BTreeMap<GoodId, u64>,
     pub status: BusinessStatus,
     pub capacity_per_batch: u64,
@@ -107,8 +108,18 @@ pub struct SupplyDeliveryReceipt {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProductionRunRequest {
+    pub event: ProductionEventId,
+    pub recipe: RecipeId,
+    pub batches: u64,
+    pub transaction: TransactionId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ProductionReceipt {
     pub event: ProductionEventId,
+    pub transaction: Option<TransactionId>,
+    pub operating_cost_minor: u64,
     pub recipe: RecipeId,
     pub batches: u64,
     pub consumed: BTreeMap<GoodId, u64>,
@@ -129,7 +140,7 @@ pub struct EnterpriseNetwork {
     recipes: BTreeMap<RecipeId, ProductionRecipe>,
     orders: BTreeMap<SupplyOrderId, SupplyOrder>,
     deliveries: BTreeMap<DeliveryId, (SupplyOrderId, SupplyDeliveryReceipt)>,
-    production: BTreeMap<ProductionEventId, (RecipeId, u64, ProductionReceipt)>,
+    production: BTreeMap<ProductionEventId, (ProductionRunRequest, ProductionReceipt)>,
     closures: BTreeMap<ProductionSiteId, BusinessClosure>,
 }
 
@@ -343,13 +354,14 @@ impl Economy {
     /// mutation. No output appears unless every input and capacity check passes.
     pub fn run_production(
         &mut self,
-        event: ProductionEventId,
-        recipe_id: RecipeId,
-        batches: u64,
+        request: ProductionRunRequest,
     ) -> Result<ProductionReceipt, EnterpriseError> {
-        if batches == 0 || event.0 == 0 { return Err(EnterpriseError::InvalidValue); }
-        if let Some((previous_recipe, previous_batches, receipt)) = self.enterprises.production.get(&event) {
-            return if *previous_recipe == recipe_id && *previous_batches == batches {
+        let ProductionRunRequest { event, recipe: recipe_id, batches, transaction } = request;
+        if batches == 0 || event.0 == 0 || transaction.0 == 0 {
+            return Err(EnterpriseError::InvalidValue);
+        }
+        if let Some((previous, receipt)) = self.enterprises.production.get(&event) {
+            return if *previous == request {
                 Ok(receipt.clone())
             } else { Err(EnterpriseError::ConflictingReplay) };
         }
@@ -374,7 +386,37 @@ impl Economy {
             produced.insert(*good, per_batch.checked_mul(batches)
                 .ok_or(EnterpriseError::ArithmeticOverflow)?);
         }
+        let output_units = produced.values().try_fold(0_u64, |total, units| {
+            total.checked_add(*units).ok_or(EnterpriseError::ArithmeticOverflow)
+        })?;
+        let operating_cost = u128::from(output_units)
+            .checked_mul(u128::from(site.operating_cost_per_unit_minor))
+            .ok_or(EnterpriseError::ArithmeticOverflow)?;
+        let operating_cost = u64::try_from(operating_cost)
+            .map_err(|_| EnterpriseError::ArithmeticOverflow)?;
         let mut staged = self.clone();
+        let cost_transaction = if operating_cost > 0 {
+            let cost_account = staged.ledger.account(site.operating_cost_account)
+                .ok_or(EconomyError::UnknownAccount(site.operating_cost_account))?;
+            let treasury = staged.ledger.account(site.treasury_account)
+                .ok_or(EconomyError::UnknownAccount(site.treasury_account))?;
+            if cost_account.currency != treasury.currency {
+                return Err(EconomyError::CurrencyMismatch.into());
+            }
+            let amount = i64::try_from(operating_cost)
+                .map_err(|_| EnterpriseError::ArithmeticOverflow)?;
+            staged.ledger.apply(LedgerTransaction {
+                id: transaction,
+                memo: format!("production operating cost for site {}", site.id.0),
+                postings: vec![
+                    Posting { account: site.operating_cost_account, side: Side::Debit, amount_minor: amount },
+                    Posting { account: site.treasury_account, side: Side::Credit, amount_minor: amount },
+                ],
+            })?;
+            Some(transaction)
+        } else {
+            None
+        };
         let inventory = &mut staged.enterprises.sites.get_mut(&recipe.site)
             .expect("site validated").inventory;
         for (good, amount) in &consumed {
@@ -386,8 +428,8 @@ impl Economy {
                 .ok_or(EnterpriseError::ArithmeticOverflow)?;
             inventory.insert(*good, next);
         }
-        let receipt = ProductionReceipt { event, recipe: recipe_id, batches, consumed, produced };
-        staged.enterprises.production.insert(event, (recipe_id, batches, receipt.clone()));
+        let receipt = ProductionReceipt { event, transaction: cost_transaction, operating_cost_minor: operating_cost, recipe: recipe_id, batches, consumed, produced };
+        staged.enterprises.production.insert(event, (request, receipt.clone()));
         *self = staged;
         Ok(receipt)
     }
@@ -454,7 +496,10 @@ mod tests {
             id: AccountId(1), currency: currency.clone(), debit_balance: 100_000, allow_overdraft: false,
         }).unwrap();
         economy.ledger.create_account(LedgerAccount {
-            id: AccountId(2), currency, debit_balance: 0, allow_overdraft: true,
+            id: AccountId(2), currency: currency.clone(), debit_balance: 0, allow_overdraft: true,
+        }).unwrap();
+        economy.ledger.create_account(LedgerAccount {
+            id: AccountId(3), currency, debit_balance: 0, allow_overdraft: true,
         }).unwrap();
         economy.register_supplier(Supplier {
             id: SupplierId(1), name: "Grain wholesaler".into(), settlement_account: AccountId(2),
@@ -462,8 +507,9 @@ mod tests {
         }).unwrap();
         economy.register_production_site(ProductionSite {
             id: ProductionSiteId(1), name: "Mill".into(), treasury_account: AccountId(1),
+            operating_cost_account: AccountId(3),
             inventory: BTreeMap::new(), status: BusinessStatus::Operating,
-            capacity_per_batch: 10, operating_cost_per_unit_minor: 0,
+            capacity_per_batch: 10, operating_cost_per_unit_minor: 50,
         }).unwrap();
         economy.register_production_recipe(ProductionRecipe {
             id: RecipeId(1), site: ProductionSiteId(1),
@@ -486,10 +532,13 @@ mod tests {
         let receipt = economy.deliver_supplies(DeliveryId(1), SupplyOrderId(1)).unwrap();
         assert_eq!(receipt.resulting_stock, 20);
         economy.deliver_supplies(DeliveryId(1), SupplyOrderId(1)).unwrap();
-        let batch = economy.run_production(ProductionEventId(1), RecipeId(1), 5).unwrap();
+        let batch = economy.run_production(ProductionRunRequest { event: ProductionEventId(1), recipe: RecipeId(1), batches: 5, transaction: TransactionId(2) }).unwrap();
         assert_eq!(batch.consumed.get(&GoodId(1)), Some(&10));
         assert_eq!(batch.produced.get(&GoodId(2)), Some(&5));
-        economy.run_production(ProductionEventId(1), RecipeId(1), 5).unwrap();
+        assert_eq!(batch.operating_cost_minor, 250);
+        assert_eq!(economy.ledger.account(AccountId(1)).unwrap().debit_balance, 97_750);
+        assert_eq!(economy.ledger.account(AccountId(3)).unwrap().debit_balance, 250);
+        economy.run_production(ProductionRunRequest { event: ProductionEventId(1), recipe: RecipeId(1), batches: 5, transaction: TransactionId(2) }).unwrap();
         assert_eq!(economy.enterprise_network().site(ProductionSiteId(1)).unwrap()
             .inventory.get(&GoodId(2)), Some(&5));
     }
@@ -500,10 +549,10 @@ mod tests {
         assert_eq!(economy.enterprise_network().shortage_for(
             ProductionSiteId(1), GoodId(1), 3,
         ).unwrap(), 3);
-        assert_eq!(economy.run_production(ProductionEventId(2), RecipeId(1), 1),
+        assert_eq!(economy.run_production(ProductionRunRequest { event: ProductionEventId(2), recipe: RecipeId(1), batches: 1, transaction: TransactionId(3) }),
             Err(EnterpriseError::ProductionShortage));
         economy.close_production_site(ProductionSiteId(1), 10, "cash-flow insolvency").unwrap();
-        assert_eq!(economy.run_production(ProductionEventId(3), RecipeId(1), 1),
+        assert_eq!(economy.run_production(ProductionRunRequest { event: ProductionEventId(3), recipe: RecipeId(1), batches: 1, transaction: TransactionId(4) }),
             Err(EnterpriseError::NotOperating));
     }
 }
