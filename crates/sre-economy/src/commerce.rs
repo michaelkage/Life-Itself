@@ -133,6 +133,8 @@ pub struct CommerceMarket {
     shopfronts: BTreeMap<u64, CommerceShopfront>,
     #[serde(default)]
     shopping_intents: BTreeMap<(u64, u64), (String, ShoppingPlan)>,
+    #[serde(default = "initial_autonomous_purchase_transaction_id")]
+    next_autonomous_purchase_transaction_id: u64,
 }
 
 #[derive(Debug, Eq, PartialEq, Error)]
@@ -165,11 +167,15 @@ pub enum CommerceError {
     InvalidShoppingGoal,
     #[error("shopping goal was reused with a conflicting customer or profile")]
     ConflictingShoppingIntent,
+    #[error("autonomous shopping transaction ID space is exhausted")]
+    ShoppingTransactionIdExhausted,
     #[error("numeric arithmetic overflow")]
     ArithmeticOverflow,
     #[error(transparent)]
     Economy(#[from] EconomyError),
 }
+
+fn initial_autonomous_purchase_transaction_id() -> u64 { 1_u64 << 59 }
 
 impl CommerceMarket {
     pub fn listing(&self, id: GoodId) -> Option<&CommerceListing> {
@@ -298,6 +304,24 @@ impl Economy {
             }
         }
         Ok(best)
+    }
+
+    /// Allocates a durable transaction ID from the reserved autonomous
+    /// shopping range. The allocation is part of Economy state and rolls back
+    /// with the surrounding simulation tick.
+    pub fn allocate_autonomous_purchase_transaction(&mut self) -> Result<TransactionId, CommerceError> {
+        let mut next = self.commerce.next_autonomous_purchase_transaction_id.max(1_u64 << 59);
+        while next < (1_u64 << 60) {
+            let transaction = TransactionId(next);
+            next = next.checked_add(1).ok_or(CommerceError::ShoppingTransactionIdExhausted)?;
+            if self.ledger.transaction(transaction).is_none()
+                && self.commerce.purchase_receipt(transaction).is_none()
+            {
+                self.commerce.next_autonomous_purchase_transaction_id = next;
+                return Ok(transaction);
+            }
+        }
+        Err(CommerceError::ShoppingTransactionIdExhausted)
     }
 
     /// Selects and persists one exact shop/listing choice for an NPC goal.
