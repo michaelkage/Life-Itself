@@ -131,6 +131,8 @@ pub struct CommerceMarket {
     restocks: BTreeMap<TransactionId, (RestockRequest, RestockReceipt)>,
     customer_accounts: BTreeMap<u64, AccountId>,
     shopfronts: BTreeMap<u64, CommerceShopfront>,
+    #[serde(default)]
+    shopping_intents: BTreeMap<(u64, u64), (String, ShoppingPlan)>,
 }
 
 #[derive(Debug, Eq, PartialEq, Error)]
@@ -159,6 +161,10 @@ pub enum CommerceError {
     GoodNotSoldHere,
     #[error("shopping profile is invalid")]
     InvalidShoppingProfile,
+    #[error("shopping goal identifier is invalid")]
+    InvalidShoppingGoal,
+    #[error("shopping goal was reused with a conflicting customer or profile")]
+    ConflictingShoppingIntent,
     #[error("numeric arithmetic overflow")]
     ArithmeticOverflow,
     #[error(transparent)]
@@ -292,6 +298,58 @@ impl Economy {
             }
         }
         Ok(best)
+    }
+
+    /// Selects and persists one exact shop/listing choice for an NPC goal.
+    /// Existing intents are returned unchanged; stale selections fail later
+    /// rather than silently switching the NPC to a different shop.
+    pub fn plan_shopping_for_goal(
+        &mut self,
+        customer: u64,
+        goal_id: u64,
+        profile: &CommerceNeedProfile,
+    ) -> Result<Option<ShoppingPlan>, CommerceError> {
+        if customer == 0 || goal_id == 0 {
+            return Err(CommerceError::InvalidShoppingGoal);
+        }
+        if let Some((category, plan)) = self.commerce.shopping_intents.get(&(customer, goal_id)) {
+            return if category == &profile.category && plan.customer == customer {
+                Ok(Some(plan.clone()))
+            } else {
+                Err(CommerceError::ConflictingShoppingIntent)
+            };
+        }
+        let Some(plan) = self.plan_customer_shopping(customer, profile)? else {
+            return Ok(None);
+        };
+        self.commerce.shopping_intents.insert(
+            (customer, goal_id), (profile.category.clone(), plan.clone()),
+        );
+        Ok(Some(plan))
+    }
+
+    pub fn shopping_plan_for_goal(&self, customer: u64, goal_id: u64) -> Option<&ShoppingPlan> {
+        self.commerce.shopping_intents.get(&(customer, goal_id)).map(|(_, plan)| plan)
+    }
+
+    /// Clears a shopping intention only after the matching sale is committed.
+    pub fn complete_shopping_goal(
+        &mut self,
+        customer: u64,
+        goal_id: u64,
+        transaction: TransactionId,
+    ) -> Result<(), CommerceError> {
+        let Some((_, plan)) = self.commerce.shopping_intents.get(&(customer, goal_id)) else {
+            return Err(CommerceError::InvalidShoppingGoal);
+        };
+        let receipt = self.commerce.purchase_receipt(transaction)
+            .ok_or(CommerceError::ConflictingShoppingIntent)?;
+        if receipt.buyer != customer || receipt.listing != plan.listing
+            || receipt.units != plan.units || receipt.transaction != transaction {
+            return Err(CommerceError::ConflictingShoppingIntent);
+        }
+        self.commerce.shopping_intents.remove(&(customer, goal_id));
+        Ok(())
     }
 
     /// Associates a customer identity with an authoritative ledger wallet.
