@@ -552,6 +552,24 @@ mod tests {
     }
 
     #[test]
+    fn exact_reservation_never_substitutes_the_nearest_object() {
+        let mut ledger = WorldObjectLedger::default();
+        ledger.register(object(9, 9_000, None)).unwrap();
+        ledger.register(object(3, 1_000, None)).unwrap();
+        let reservation = ledger.reserve_exact(
+            NpcId(1), WorldObjectId(9), InteractionCapability::Sit, SimInstant::ZERO,
+        ).unwrap();
+        assert_eq!(reservation.object, WorldObjectId(9));
+        assert_eq!(ledger.reservation_for(NpcId(1)).unwrap().object, WorldObjectId(9));
+        assert!(matches!(
+            ledger.reserve_exact(
+                NpcId(2), WorldObjectId(9), InteractionCapability::Sit, SimInstant::ZERO,
+            ),
+            Err(ObjectError::NoLongerUsable(WorldObjectId(9))),
+        ));
+    }
+
+    #[test]
     fn ownership_and_availability_are_checked_before_reservation() {
         let mut ledger = WorldObjectLedger::default();
         ledger.register(object(1, 0, Some(NpcId(8)))).unwrap();
