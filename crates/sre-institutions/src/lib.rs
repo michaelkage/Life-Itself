@@ -898,6 +898,35 @@ mod tests {
     }
 
     #[test]
+    fn host_confirmed_attendance_produces_replay_safe_wage_accrual() {
+        let mut state = WorkforceState::default();
+        state.register_employer(employer()).unwrap();
+        state.hire(EmployerId(1), PersonId(1), RoleId(10), 1, 2_400).unwrap();
+        state.create_shift(WorkShift {
+            id: ShiftId(4), employer: EmployerId(1), role: RoleId(10),
+            starts_at: 100, ends_at: 300, capacity: 1,
+            assigned: BTreeSet::new(), clocked_in: BTreeSet::new(),
+        }).unwrap();
+        state.assign_shift(ShiftId(4), PersonId(1)).unwrap();
+        state.clock_in(ShiftId(4), PersonId(1), 120).unwrap();
+        let (attendance, events) = state.record_attendance(
+            InstitutionEventId(900), ShiftId(4), PersonId(1), 240, 90,
+        ).unwrap();
+        assert_eq!(attendance.worked_minutes, 90);
+        assert_eq!(attendance.hourly_wage_minor, 250_000);
+        assert!(events.iter().any(|event| matches!(event, WorkforceEvent::ClockedOut { .. })));
+        assert_eq!(state.attendance(InstitutionEventId(900)), Some(&attendance));
+        assert_eq!(
+            state.record_attendance(InstitutionEventId(900), ShiftId(4), PersonId(1), 240, 90).unwrap().0,
+            attendance,
+        );
+        assert_eq!(
+            state.record_attendance(InstitutionEventId(900), ShiftId(4), PersonId(1), 240, 91),
+            Err(InstitutionError::ConflictingEvent),
+        );
+    }
+
+    #[test]
     fn closing_an_employer_records_all_layoffs_and_distress() {
         let mut state = InstitutionState::default();
         state.workforce.register_employer(employer()).unwrap();
