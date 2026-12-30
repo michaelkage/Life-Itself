@@ -1030,7 +1030,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CommerceNeedProfile, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, NeedEffect, NeedGoalBinding, NeedKind, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
+    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, InventoryEffect, InventoryEffectKind, GoalBook, GoalId, GoalStatus, NeedEffect, NeedGoalBinding, NeedKind, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -1767,6 +1767,24 @@ mod tests {
             acceptable_goods: BTreeSet::from([GoodId(5)]),
             desired_units: 2,
         }).unwrap();
+        catalog.bind_need_goal("eat_food", NeedGoalBinding {
+            need: NeedKind::Hunger, threshold_milli: 600, priority_milli: 800,
+        }).unwrap();
+        catalog.bind_goal_target("eat_food", BTreeSet::from(["fed".into()])).unwrap();
+        catalog.register(ActionDefinition {
+            id: ActionId(505), name: "eat purchased rice".into(),
+            activity: ActivityKind::Custom, duration_ticks: 1,
+            preconditions: BTreeSet::from(["inventory/5/available".into()]),
+            add_effects: BTreeSet::from(["fed".into()]),
+            remove_effects: BTreeSet::new(), resource_costs: BTreeMap::new(),
+            goal_progress_milli: 1_000,
+        }).unwrap();
+        catalog.bind_inventory_effects(ActionId(505), vec![InventoryEffect {
+            item_id: 5, quantity: 2, kind: InventoryEffectKind::Consume,
+        }]).unwrap();
+        catalog.bind_need_effects(ActionId(505), vec![NeedEffect {
+            need: NeedKind::Hunger, delta_milli: -400,
+        }]).unwrap();
 
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
         let first_options = PopulationTickOptions {
@@ -1798,14 +1816,19 @@ mod tests {
         assert_eq!(receipt.units, 2);
         assert_eq!(runtime.state().economy.commerce.listing(GoodId(5)).unwrap().available_units, 3);
         assert_eq!(runtime.state().population.actions.state(NpcId(501)).unwrap()
-            .inventory.get(&5), Some(&2));
-        assert_eq!(runtime.state().population.npcs[&NpcId(501)].goals.iter().next().unwrap().status,
-            GoalStatus::Completed);
+            .inventory.get(&5), None);
+        assert_eq!(runtime.state().population.actions.state(NpcId(501)).unwrap()
+            .needs.get(&NeedKind::Hunger), Some(&400));
+        assert!(runtime.state().population.npcs[&NpcId(501)].goals.iter()
+            .any(|goal| goal.category == "shop_food" && goal.status == GoalStatus::Completed));
+        assert!(runtime.state().population.npcs[&NpcId(501)].goals.iter()
+            .any(|goal| goal.category == "eat_food" && goal.status == GoalStatus::Completed));
         let followed = runtime.follow_npc_with_institutions(
-            NpcId(501), SimInstant::from_ticks(6), 20,
+            NpcId(501), SimInstant::from_ticks(20), 20,
         ).unwrap();
         assert_eq!(followed.shopping_plan, None);
-        assert_eq!(followed.population.inventory.get(&5), Some(&2));
+        assert_eq!(followed.population.inventory.get(&5), None);
+        assert_eq!(followed.population.needs.get(&NeedKind::Hunger), Some(&400));
         assert!(runtime.journal().records().iter().any(|record|
             matches!(record.payload, SimulationEvent::CommerceInventoryDelivery(_))
         ));
