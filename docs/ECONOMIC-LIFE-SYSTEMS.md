@@ -29,22 +29,22 @@ All stock changes are concrete and inspectable. No supplier deliveries, producti
 
 The institutions crate already models employers, roles, funded positions, hiring, explicit shifts, role/capacity validation, clock-in/out, period payroll requirements, deterministic layoffs, employer insolvency and closure. Job loss can feed the wellbeing stressor system.
 
-The current workforce period settlement calculates payroll affordability from contracted weekly minutes and hourly wage, then reduces funded positions if revenue and reserves cannot cover operating costs and payroll. This is a business viability/layoff decision; it is not yet a per-employee ledger wage disbursement based on host-confirmed attended minutes. Do not interpret the projected payroll number as wages already paid.
+Workforce period settlement calculates payroll affordability from contracted weekly minutes and hourly wage, then reduces funded positions if revenue and reserves cannot cover operating costs and payroll. This remains a business viability/layoff decision, distinct from actual wage disbursement.
 
-The next integration must use host-confirmed attendance duration, map each employee to a ledger wallet, pay only accrued unpaid wages, retain a replay-safe pay statement, and stage employer reserve, employee balances, attendance accrual and wellbeing consequences in one simulation tick. It must not infer attendance from a schedule or teleport employees to shifts.
+Actual wages now have a separate attendance-backed path. `WorkforceState::record_attendance` requires an employee who is assigned and clocked in, accepts host-confirmed worked minutes, clocks the employee out, and stores a replay-safe attendance record containing the role's hourly wage. `Economy::settle_attendance_wage` transfers the calculated amount from the employer ledger account to the registered employee wallet, keyed by the attendance event ID. `SimulationRuntime::execute_work_shift_clock_out_and_pay` stages clock-out, attendance, wage ledger postings and the payroll receipt in one atomic journaled tick. Replayed attendance cannot pay twice; insufficient employer funds roll back the clock-out and all ledger changes. It never infers worked minutes from the shift schedule or teleports employees to work.
 
 ## Autonomous shopping: remaining end-to-end work
 
 The existing commerce quote is read-only and exact-target object reservation is available. The household API now adds shared wallet and budget constraints. The enterprise network can replenish real shop stock. These foundations are deliberately separate so the simulation composition root can stage them atomically.
 
-The complete autonomous lifecycle is not yet wired into the Rust NPC goal loop. The remaining work is:
+The physical transaction portion of the lifecycle is now available through journaled NPC purchase-and-deliver methods, including a household-budget-aware variant. The remaining autonomous decision and consumption work is:
 
 1. Bind explicit need categories to acceptable `GoodId` sets and desired quantities; never infer that a particular product satisfies a need.
 2. When a configured measured need crosses its threshold, create or retain a shopping goal and persist the selected quote against that goal.
 3. Reserve and approach the exact selected shop object; keep physical arrival and inspection host-authoritative.
-4. After inspection, execute the purchase in the whole-tick transaction using the household budget/wallet where applicable.
-5. Deliver the purchased quantity to the NPC's inventory with an idempotent receipt.
-6. Expose the purchase and delivery in the follow snapshot.
+4. After inspection, execute the purchase in the whole-tick transaction using the household budget/wallet where applicable. `execute_npc_shop_purchase_and_deliver` and `execute_npc_household_shop_purchase_and_deliver` provide the atomic settlement boundary.
+5. The same tick delivers the purchased quantity to NPC inventory with an idempotent delivery receipt and journal event.
+6. Follow snapshots already expose the resulting inventory; expose selected quote and shopping-goal state as well.
 7. Consume goods only through a separate declared action effect. A purchase alone must never reduce a need value.
 
 ## Cross-system invariants
