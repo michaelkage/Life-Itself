@@ -31,15 +31,19 @@ a physical service-point object and location to the listings actually sold there
 from that registration and rejects purchases unless the NPC's authoritative
 presence is at the shop and its object ledger contains a completed inspection
 of that exact service point. The purchase and receipt are then committed to the
-simulation journal as one atomic tick. This is the physical commerce boundary;
-autonomous need-to-shop goal selection and purchase quantity policy are the next
-integration layer.
+simulation journal as one atomic tick. `Economy::plan_customer_shopping` now
+provides a read-only deterministic quote from an explicit need profile: it
+filters registered shopfronts to acceptable goods, checks live stock, wallet
+currency and affordability, then chooses the lowest unit price with stable
+shopfront/listing tie-breaks. It may quote an affordable partial quantity and
+does not reserve stock or mutate money. The caller must still connect the quote
+to goal creation, purposeful travel, physical inspection, purchase execution,
+and a separate consumption action with declared need effects.
 
-The engine does not invent
-buyers, sales, production, deliveries or market shocks; those enter through
-observed or explicitly simulated events. Production,
-supplier networks, customer choice and household shopping goals remain future
-integrations.
+The engine does not invent buyers, sales, production, deliveries or market
+shocks; those enter through observed or explicitly simulated events. Production,
+supplier networks and the full autonomous household shopping lifecycle remain
+future integrations.
 
 ## Workforce and employers
 
