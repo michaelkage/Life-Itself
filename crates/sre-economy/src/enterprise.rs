@@ -73,6 +73,17 @@ pub struct ProductionRecipe {
     pub enabled: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SupplyOrderRequest {
+    pub id: SupplyOrderId,
+    pub supplier: SupplierId,
+    pub site: ProductionSiteId,
+    pub good: GoodId,
+    pub units: u64,
+    pub unit_price_minor: u64,
+    pub payment_transaction: TransactionId,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SupplyOrder {
     pub id: SupplyOrderId,
@@ -240,14 +251,12 @@ impl Economy {
     /// physical business event; an order never teleports inventory to a site.
     pub fn order_supplies(
         &mut self,
-        order_id: SupplyOrderId,
-        supplier_id: SupplierId,
-        site_id: ProductionSiteId,
-        good: GoodId,
-        units: u64,
-        unit_price_minor: u64,
-        payment_transaction: TransactionId,
+        request: SupplyOrderRequest,
     ) -> Result<SupplyOrder, EnterpriseError> {
+        let SupplyOrderRequest {
+            id: order_id, supplier: supplier_id, site: site_id, good, units,
+            unit_price_minor, payment_transaction,
+        } = request;
         if units == 0 || unit_price_minor == 0 || order_id.0 == 0 {
             return Err(EnterpriseError::InvalidValue);
         }
@@ -467,10 +476,11 @@ mod tests {
     #[test]
     fn order_delivery_and_production_move_only_real_inventory() {
         let mut economy = economy();
-        economy.order_supplies(
-            SupplyOrderId(1), SupplierId(1), ProductionSiteId(1), GoodId(1),
-            20, 100, TransactionId(1),
-        ).unwrap();
+        economy.order_supplies(SupplyOrderRequest {
+            id: SupplyOrderId(1), supplier: SupplierId(1), site: ProductionSiteId(1),
+            good: GoodId(1), units: 20, unit_price_minor: 100,
+            payment_transaction: TransactionId(1),
+        }).unwrap();
         assert_eq!(economy.enterprise_network().supplier(SupplierId(1)).unwrap()
             .inventory.get(&GoodId(1)), Some(&80));
         let receipt = economy.deliver_supplies(DeliveryId(1), SupplyOrderId(1)).unwrap();
