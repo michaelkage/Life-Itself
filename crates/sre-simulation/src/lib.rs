@@ -11,7 +11,7 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId};
+use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, HouseholdError, HouseholdPersonId, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{InstitutionEvent, InstitutionState, PersonId, WellbeingBehaviorSignal};
 use thiserror::Error;
@@ -53,6 +53,7 @@ pub enum SimulationEvent {
     PopulationTick(Box<PopulationTickEvent>),
     CommerceSale(CommerceSaleEvent),
     CommerceRestock(CommerceRestockEvent),
+    CommerceInventoryDelivery(CommerceInventoryDeliveryEvent),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -79,6 +80,14 @@ pub struct CommerceSaleEvent {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CommerceRestockEvent {
     pub receipt: RestockReceipt,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommerceInventoryDeliveryEvent {
+    pub npc: NpcId,
+    pub listing: GoodId,
+    pub quantity: u32,
+    pub transaction: TransactionId,
 }
 
 pub struct PopulationTickOptions<'a> {
@@ -115,6 +124,43 @@ impl<'a> PopulationTickOptions<'a> {
 pub struct NpcInstitutionObservation {
     pub population: NpcFollowSnapshot,
     pub wellbeing: WellbeingBehaviorSignal,
+}
+
+fn validate_npc_shop_visit(
+    state: &SimulationState,
+    target_tick: SimInstant,
+    npc: NpcId,
+    shopfront_id: u64,
+) -> Result<(), AtomicTickError<CommerceTickError>> {
+    let (shop_object_id, shop_location_id) = state.economy.commerce.shopfront(shopfront_id)
+        .map(|front| (front.world_object_id, front.location_id))
+        .ok_or(AtomicTickError::Stage(CommerceTickError::Commerce(CommerceError::InvalidShopfront)))?;
+    let object = state.population.objects.get(WorldObjectId(shop_object_id))
+        .ok_or(AtomicTickError::Stage(CommerceTickError::ShopfrontObjectMissing))?;
+    if object.kind != WorldObjectKind::ServicePoint
+        || object.location.0 != shop_location_id
+        || !object.capabilities.contains(&InteractionCapability::Inspect)
+    {
+        return Err(AtomicTickError::Stage(CommerceTickError::ShopfrontObjectMismatch));
+    }
+    let presence = state.population.presence.get(npc)
+        .ok_or(AtomicTickError::Stage(CommerceTickError::CustomerNotAtShop))?;
+    if presence.status != PresenceStatus::AtLocation
+        || presence.location.0 != shop_location_id
+        || presence.updated_tick > target_tick
+    {
+        return Err(AtomicTickError::Stage(CommerceTickError::CustomerNotAtShop));
+    }
+    let inspected = state.population.objects.events(npc).any(|event| {
+        event.object.0 == shop_object_id
+            && event.capability == InteractionCapability::Inspect
+            && event.kind == sre_population::ObjectEventKind::Completed
+            && event.tick <= presence.updated_tick
+    });
+    if !inspected {
+        return Err(AtomicTickError::Stage(CommerceTickError::ShopNotInspected));
+    }
+    Ok(())
 }
 
 pub struct SimulationRuntime {
@@ -259,6 +305,119 @@ impl SimulationRuntime {
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed_sale.expect("successful NPC purchase must publish its sale")))
+    }
+
+    /// Settles a physical shop purchase and delivers the purchased quantity
+    /// into the NPC's authoritative inventory in the same atomic tick.
+    pub fn execute_npc_shop_purchase_and_deliver(
+        &mut self,
+        target_tick: SimInstant,
+        npc: NpcId,
+        shopfront_id: u64,
+        listing: GoodId,
+        units: u64,
+        transaction_id: TransactionId,
+    ) -> Result<(TickCommit, CommerceSaleEvent, CommerceInventoryDeliveryEvent), AtomicTickError<CommerceTickError>> {
+        if transaction_id.0 == 0 || transaction_id.0 >= (1_u64 << 60) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        if self.runtime.state().economy.commerce.purchase_receipt(transaction_id).is_some() {
+            return Err(AtomicTickError::Stage(CommerceTickError::AlreadySettled));
+        }
+        validate_npc_shop_visit(self.runtime.state(), target_tick, npc, shopfront_id)?;
+        let quantity = u32::try_from(units)
+            .map_err(|_| AtomicTickError::Stage(CommerceTickError::InventoryDeliveryQuantityOverflow))?;
+        let mut committed_sale = None;
+        let mut committed_delivery = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let receipt = state.economy.purchase_at_shopfront(
+                transaction_id, npc.0, shopfront_id, listing, units,
+            ).map_err(CommerceTickError::from)?;
+            let transaction = state.economy.ledger.transaction(transaction_id)
+                .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
+            let sale = CommerceSaleEvent { receipt, transaction };
+            state.population.actions.deliver_inventory(npc, transaction_id.0, listing.0, quantity)
+                .map_err(|_| CommerceTickError::InventoryDeliveryFailed)?;
+            let delivery = CommerceInventoryDeliveryEvent {
+                npc, listing, quantity, transaction: transaction_id,
+            };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 62) | transaction_id.0),
+                order: event_order(target_tick, 20, sre_core::EntityId::new(npc.0), 0),
+                payload: SimulationEvent::CommerceSale(sale.clone()),
+            });
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 60) | transaction_id.0),
+                order: event_order(target_tick, 21, sre_core::EntityId::new(npc.0), 0),
+                payload: SimulationEvent::CommerceInventoryDelivery(delivery.clone()),
+            });
+            committed_sale = Some(sale);
+            committed_delivery = Some(delivery);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((
+            commit,
+            committed_sale.expect("successful purchase tick must publish its sale"),
+            committed_delivery.expect("successful purchase tick must publish inventory delivery"),
+        ))
+    }
+
+    /// Household-aware counterpart: wallet, budget, shop stock, sale and NPC
+    /// inventory either commit together or are all rolled back.
+    pub fn execute_npc_household_shop_purchase_and_deliver(
+        &mut self,
+        target_tick: SimInstant,
+        npc: NpcId,
+        shopfront_id: u64,
+        listing: GoodId,
+        units: u64,
+        category: &str,
+        budget_period: u64,
+        transaction_id: TransactionId,
+    ) -> Result<(TickCommit, CommerceSaleEvent, CommerceInventoryDeliveryEvent), AtomicTickError<CommerceTickError>> {
+        if transaction_id.0 == 0 || transaction_id.0 >= (1_u64 << 60) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        if self.runtime.state().economy.commerce.purchase_receipt(transaction_id).is_some() {
+            return Err(AtomicTickError::Stage(CommerceTickError::AlreadySettled));
+        }
+        validate_npc_shop_visit(self.runtime.state(), target_tick, npc, shopfront_id)?;
+        let quantity = u32::try_from(units)
+            .map_err(|_| AtomicTickError::Stage(CommerceTickError::InventoryDeliveryQuantityOverflow))?;
+        let mut committed_sale = None;
+        let mut committed_delivery = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let receipt = state.economy.purchase_for_household(
+                transaction_id, HouseholdPersonId(npc.0), shopfront_id,
+                listing, units, category, budget_period,
+            ).map_err(CommerceTickError::Household)?;
+            let transaction = state.economy.ledger.transaction(transaction_id)
+                .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
+            let sale = CommerceSaleEvent { receipt, transaction };
+            state.population.actions.deliver_inventory(npc, transaction_id.0, listing.0, quantity)
+                .map_err(|_| CommerceTickError::InventoryDeliveryFailed)?;
+            let delivery = CommerceInventoryDeliveryEvent {
+                npc, listing, quantity, transaction: transaction_id,
+            };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 62) | transaction_id.0),
+                order: event_order(target_tick, 20, sre_core::EntityId::new(npc.0), 0),
+                payload: SimulationEvent::CommerceSale(sale.clone()),
+            });
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 60) | transaction_id.0),
+                order: event_order(target_tick, 21, sre_core::EntityId::new(npc.0), 0),
+                payload: SimulationEvent::CommerceInventoryDelivery(delivery.clone()),
+            });
+            committed_sale = Some(sale);
+            committed_delivery = Some(delivery);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((
+            commit,
+            committed_sale.expect("successful household purchase tick must publish its sale"),
+            committed_delivery.expect("successful household purchase tick must publish inventory delivery"),
+        ))
     }
 
     /// Applies an explicit inventory delivery/restock inside an atomic tick.
@@ -635,6 +794,12 @@ pub enum CommerceTickError {
     CustomerNotAtShop,
     #[error("NPC has not completed an inspection of this shopfront")]
     ShopNotInspected,
+    #[error("purchased quantity exceeds the NPC inventory quantity range")]
+    InventoryDeliveryQuantityOverflow,
+    #[error("purchased goods could not be committed to NPC inventory")]
+    InventoryDeliveryFailed,
+    #[error(transparent)]
+    Household(#[from] HouseholdError),
     #[error(transparent)]
     Commerce(#[from] CommerceError),
 }
