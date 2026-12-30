@@ -252,7 +252,7 @@ impl SimulationRuntime {
         target_tick: SimInstant,
         request: PurchaseRequest,
     ) -> Result<(TickCommit, CommerceSaleEvent), AtomicTickError<CommerceTickError>> {
-        if request.transaction.0 >= (1_u64 << 62) {
+        if request.transaction.0 >= (1_u64 << 59) {
             return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
         }
         if self.runtime.state().economy.commerce.purchase_receipt(request.transaction).is_some() {
@@ -289,7 +289,7 @@ impl SimulationRuntime {
         units: u64,
         transaction_id: TransactionId,
     ) -> Result<(TickCommit, CommerceSaleEvent), AtomicTickError<CommerceTickError>> {
-        if transaction_id.0 >= (1_u64 << 62) {
+        if transaction_id.0 >= (1_u64 << 59) {
             return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
         }
         if self.runtime.state().economy.commerce.purchase_receipt(transaction_id).is_some() {
@@ -355,7 +355,7 @@ impl SimulationRuntime {
         units: u64,
         transaction_id: TransactionId,
     ) -> Result<(TickCommit, CommerceSaleEvent, CommerceInventoryDeliveryEvent), AtomicTickError<CommerceTickError>> {
-        if transaction_id.0 == 0 || transaction_id.0 >= (1_u64 << 60) {
+        if transaction_id.0 == 0 || transaction_id.0 >= (1_u64 << 59) {
             return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
         }
         if self.runtime.state().economy.commerce.purchase_receipt(transaction_id).is_some() {
