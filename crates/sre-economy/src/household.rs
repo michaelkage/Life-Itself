@@ -111,7 +111,9 @@ impl HouseholdRegistry {
             || household.members.is_empty()
             || household.members.iter().any(|(id, member)| {
                 *id != member.person || id.0 == 0 || self.person_households.contains_key(id)
+                    || household.dependants.contains(id) != member.dependant
             })
+            || household.dependants.iter().any(|person| !household.members.contains_key(person))
             || household.budgets.iter().any(|(key, budget)| {
                 key.trim().is_empty() || key != &budget.category
                     || budget.spent_minor > budget.limit_minor
@@ -171,7 +173,8 @@ impl HouseholdRegistry {
             budget.period = next_period;
             budget.spent_minor = 0;
         }
-        household.spending_receipts.clear();
+        // Keep transaction receipts across periods so an old replay cannot
+        // be reclassified as new-period spending.
         Ok(())
     }
 
