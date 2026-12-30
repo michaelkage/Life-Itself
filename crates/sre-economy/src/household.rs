@@ -48,6 +48,17 @@ pub struct Household {
     pub spending_receipts: BTreeMap<TransactionId, (String, u64, u64)>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HouseholdPurchaseRequest {
+    pub transaction: TransactionId,
+    pub person: HouseholdPersonId,
+    pub shopfront: u64,
+    pub listing: crate::GoodId,
+    pub units: u64,
+    pub category: String,
+    pub period: u64,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HouseholdRegistry {
     households: BTreeMap<HouseholdId, Household>,
@@ -246,14 +257,11 @@ impl Economy {
     /// Ledger settlement, shop stock, and budget receipt commit together.
     pub fn purchase_for_household(
         &mut self,
-        transaction: TransactionId,
-        person: HouseholdPersonId,
-        shopfront: u64,
-        listing: crate::GoodId,
-        units: u64,
-        category: &str,
-        period: u64,
+        request: HouseholdPurchaseRequest,
     ) -> Result<crate::SaleReceipt, HouseholdError> {
+        let HouseholdPurchaseRequest {
+            transaction, person, shopfront, listing, units, category, period,
+        } = request;
         let household_id = *self.households.person_households.get(&person)
             .ok_or(HouseholdError::NotMember)?;
         let household = self.households.household(household_id)
