@@ -862,7 +862,7 @@ pub enum CommerceTickError {
     CustomerNotAtShop,
     #[error("NPC has not completed an inspection of this shopfront")]
     ShopNotInspected,
-    #[error("purchased quantity exceeds the NPC inventory quantity range")]
+    #[error("payroll event or transaction ID exceeds the journal event ID range")]
     PayrollTransactionIdOutOfRange,
     #[error("attendance event has already been paid")]
     AttendanceAlreadyPaid,
@@ -1109,6 +1109,70 @@ mod tests {
             &runtime.journal().records()[1].payload,
             SimulationEvent::CommerceInventoryDelivery(event) if event == &delivery
         ));
+    }
+
+    #[test]
+    fn shift_clock_out_pays_only_host_confirmed_attendance_atomically() {
+        let mut state = SimulationState::new(GameplayConfig::default(), 1);
+        let currency = CurrencyCode::new("NGN").unwrap();
+        state.economy.ledger.create_account(sre_economy::LedgerAccount {
+            id: AccountId(1), currency: currency.clone(),
+            debit_balance: 1_000_000, allow_overdraft: false,
+        }).unwrap();
+        state.economy.ledger.create_account(sre_economy::LedgerAccount {
+            id: AccountId(2), currency, debit_balance: 0, allow_overdraft: false,
+        }).unwrap();
+        state.economy.register_employee_wallet(7, AccountId(2)).unwrap();
+        let role = sre_institutions::JobRole {
+            id: sre_institutions::RoleId(10),
+            title: "Operator".into(),
+            department: "Production".into(),
+            funded_positions: 1,
+            active_positions: 0,
+            hourly_wage_minor: 250_000,
+            standard_weekly_minutes: 2_400,
+        };
+        state.institutions.workforce.register_employer(sre_institutions::Employer {
+            id: sre_institutions::EmployerId(1),
+            name: "Factory".into(),
+            status: sre_institutions::EmployerStatus::Operating,
+            roles: BTreeMap::from([(role.id, role)]),
+            cash_reserve_minor: 1_000_000,
+            revenue_per_period_minor: 0,
+            operating_cost_per_period_minor: 0,
+            last_settled_period: 0,
+            last_period_events: Vec::new(),
+        }).unwrap();
+        state.institutions.workforce.hire(
+            sre_institutions::EmployerId(1), PersonId(7),
+            sre_institutions::RoleId(10), 1, 2_400,
+        ).unwrap();
+        state.institutions.workforce.create_shift(sre_institutions::WorkShift {
+            id: ShiftId(4), employer: sre_institutions::EmployerId(1),
+            role: sre_institutions::RoleId(10), starts_at: 1, ends_at: 100,
+            capacity: 1, assigned: BTreeSet::new(), clocked_in: BTreeSet::new(),
+        }).unwrap();
+        state.institutions.workforce.assign_shift(ShiftId(4), PersonId(7)).unwrap();
+        state.institutions.workforce.clock_in(ShiftId(4), PersonId(7), 1).unwrap();
+
+        let mut runtime = SimulationRuntime::new(state, SimInstant::from_ticks(1));
+        let (commit, settlement) = runtime.execute_work_shift_clock_out_and_pay(
+            SimInstant::from_ticks(2), ShiftId(4), PersonId(7), 60,
+            InstitutionEventId(500), AccountId(1), TransactionId(501), 1,
+        ).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert_eq!(settlement.attendance.worked_minutes, 60);
+        assert_eq!(settlement.receipt.amount_minor, 250_000);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(1)).unwrap().debit_balance, 750_000);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(2)).unwrap().debit_balance, 250_000);
+        assert_eq!(
+            runtime.execute_work_shift_clock_out_and_pay(
+                SimInstant::from_ticks(3), ShiftId(4), PersonId(7), 60,
+                InstitutionEventId(500), AccountId(1), TransactionId(501), 1,
+            ),
+            Err(AtomicTickError::Stage(CommerceTickError::AttendanceAlreadyPaid)),
+        );
+        assert_eq!(runtime.tick(), SimInstant::from_ticks(2));
     }
 
     #[test]
