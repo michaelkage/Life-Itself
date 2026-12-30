@@ -783,6 +783,19 @@ mod tests {
     }
 
     #[test]
+    fn purchased_inventory_delivery_is_idempotent_and_conflicts_are_rejected() {
+        let mut runtime = ActionRuntime::default();
+        runtime.deliver_inventory(NpcId(7), 55, 900, 3).unwrap();
+        runtime.deliver_inventory(NpcId(7), 55, 900, 3).unwrap();
+        assert_eq!(runtime.state(NpcId(7)).unwrap().inventory.get(&900), Some(&3));
+        assert_eq!(
+            runtime.deliver_inventory(NpcId(7), 55, 901, 3),
+            Err(ActionError::InvalidInventoryEffect),
+        );
+        assert_eq!(runtime.state(NpcId(7)).unwrap().inventory.get(&900), Some(&3));
+    }
+
+    #[test]
     fn invalidated_precondition_interrupts_and_refunds_reserved_resources() {
         let catalog = catalog();
         let mut runtime = ActionRuntime::default();
