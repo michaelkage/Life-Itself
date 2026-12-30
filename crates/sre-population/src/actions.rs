@@ -655,6 +655,8 @@ pub enum ActionError {
     #[error("need level is outside the fixed 0..=1,000 range")] NeedOutOfRange,
     #[error("need {0:?} has no initialized state")] NeedNotInitialized(NeedKind),
     #[error("need-goal binding is invalid")] InvalidNeedGoalBinding,
+    #[error("shopping profile binding is invalid")] InvalidShoppingProfileBinding,
+    #[error("shopping profile for goal category {0} already exists")] DuplicateShoppingProfileBinding(String),
     #[error("need-goal category {0} is already bound")] DuplicateNeedGoalBinding(String),
     #[error("object need effects for capability {0:?} are already bound")] DuplicateObjectNeedBinding(crate::WorldObjectId),
     #[error("world-object completion identity is invalid")] InvalidObjectCompletion,
