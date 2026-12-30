@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
-use crate::{AccountId, Economy, EconomyError, TransactionId};
+use crate::{AccountId, Economy, EconomyError, Ledger, TransactionId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -93,7 +93,7 @@ impl HouseholdRegistry {
 
     pub fn register(
         &mut self,
-        economy: &Economy,
+        ledger: &Ledger,
         household: Household,
     ) -> Result<(), HouseholdError> {
         if household.id.0 == 0 || household.shared_wallet.0 == 0
@@ -110,7 +110,7 @@ impl HouseholdRegistry {
         {
             return Err(HouseholdError::DuplicateOrInvalidMember);
         }
-        if economy.ledger.account(household.shared_wallet).is_none() {
+        if ledger.account(household.shared_wallet).is_none() {
             return Err(EconomyError::UnknownAccount(household.shared_wallet).into());
         }
         let id = household.id;
@@ -225,7 +225,7 @@ impl Economy {
         household: Household,
     ) -> Result<(), HouseholdError> {
         let mut staged = self.clone();
-        staged.households.register(&staged, household.clone())?;
+        staged.households.register(&staged.ledger, household.clone())?;
         for member in household.members.keys() {
             let person = member.0;
             match staged.commerce.customer_account(person) {
