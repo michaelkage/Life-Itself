@@ -10,6 +10,8 @@ use thiserror::Error;
 use sre_config::GameplayConfig;
 
 mod commerce;
+mod household;
+pub use household::{BudgetEnvelope, Household, HouseholdError, HouseholdId, HouseholdMember, HouseholdPersonId, HouseholdRegistry};
 pub use commerce::{CommerceError, CommerceListing, CommerceMarket, CommerceNeedProfile, CommerceShopfront, GoodId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -218,6 +220,8 @@ pub struct Economy {
     pub ledger: Ledger,
     #[serde(default)]
     pub commerce: CommerceMarket,
+    #[serde(default)]
+    pub(crate) households: HouseholdRegistry,
     properties: BTreeMap<AssetId, PropertyListing>,
     property_owners: BTreeMap<AssetId, OwnedProperty>,
     businesses: BTreeMap<AssetId, Business>,
