@@ -364,5 +364,16 @@ mod tests {
             Some(5_000),
         );
         assert_eq!(economy.commerce.listing(crate::GoodId(5)).unwrap().available_units, 8);
+        economy.households.advance_period(HouseholdId(1), 2).unwrap();
+        assert_eq!(
+            economy.households.record_spend(
+                HouseholdId(1), HouseholdPersonId(10), TransactionId(90), "food", 3_000, 2,
+            ),
+            Err(HouseholdError::ConflictingSpend),
+        );
+        assert_eq!(
+            economy.households.available_budget(HouseholdId(1), HouseholdPersonId(11), "food").unwrap(),
+            Some(10_000),
+        );
     }
 }
