@@ -284,7 +284,7 @@ impl Economy {
                     total_minor: u64::try_from(total).map_err(|_| CommerceError::ArithmeticOverflow)?,
                     currency: listing.currency.clone(),
                 };
-                let replace = best.as_ref().map_or(true, |current| {
+                let replace = best.as_ref().is_none_or(|current| {
                     (candidate.unit_price_minor, candidate.total_minor, candidate.shopfront, candidate.listing)
                         < (current.unit_price_minor, current.total_minor, current.shopfront, current.listing)
                 });
