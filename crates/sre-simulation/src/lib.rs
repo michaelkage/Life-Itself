@@ -92,7 +92,6 @@ pub struct CommerceInventoryDeliveryEvent {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NpcHouseholdShopPurchaseCommand {
     pub npc: NpcId,
     pub shopfront_id: u64,
@@ -114,6 +113,7 @@ pub struct ShiftWageSettlementCommand {
     pub period: u64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PayrollSettlementEvent {
     pub attendance: AttendanceRecord,
     pub workforce_events: Vec<WorkforceEvent>,
