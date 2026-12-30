@@ -285,8 +285,8 @@ impl Economy {
                     currency: listing.currency.clone(),
                 };
                 let replace = best.as_ref().map_or(true, |current| {
-                    (candidate.total_minor, candidate.shopfront, candidate.listing)
-                        < (current.total_minor, current.shopfront, current.listing)
+                    (candidate.unit_price_minor, candidate.total_minor, candidate.shopfront, candidate.listing)
+                        < (current.unit_price_minor, current.total_minor, current.shopfront, current.listing)
                 });
                 if replace { best = Some(candidate); }
             }
