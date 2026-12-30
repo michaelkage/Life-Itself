@@ -92,6 +92,10 @@ The browser contracts are defined in `src/types/domain-contracts.ts`. The API ad
 - **Python package and C++ namespace:** `simreality`
 - **Repository:** [michaelkage/Life-Itself](https://github.com/michaelkage/Life-Itself)
 
+## External architecture references
+
+- [Openworld Engine](https://github.com/jwhengeveld/openworld-engine): reviewed as a reference for city/game/engine separation, real-world city data, streamed spatial tiles, capability-oriented game modules and verified content packages. It is not an SRE dependency. Its README states a non-commercial restriction and separate third-party asset licences; do not reuse code or assets without checking the exact applicable permissions. See [the evaluation record](docs/EXTERNAL-ENGINE-REFERENCE.md).
+
 ## Contributing and implementation history
 
 Use the focused architecture guides under `docs/` for subsystem contracts and invariants. Historical implementation notes and the former running README changelog are preserved in [CHANGELOG.md](CHANGELOG.md). The remote branch and pull-request disposition is documented in the [branch consolidation audit](docs/BRANCH-CONSOLIDATION-AUDIT.md).
