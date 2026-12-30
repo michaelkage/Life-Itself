@@ -1801,9 +1801,10 @@ mod tests {
         assert_eq!(followed.population.active_activity.expect("exact shop reservation should create an approach activity").status, sre_population::ActivityStatus::Approaching);
 
         let positions = BTreeMap::from([(NpcId(501), shop_position)]);
-        for tick in 2..=6 {
+        for tick in 2..=40 {
             let options = PopulationTickOptions {
                 action_catalog: Some(&catalog), object_positions: Some(&positions),
+                object_interaction_progress_per_tick_milli: 1_000,
                 ..PopulationTickOptions::empty()
             };
             runtime.execute_population_tick_with_households(
@@ -1824,7 +1825,7 @@ mod tests {
         assert!(runtime.state().population.npcs[&NpcId(501)].goals.iter()
             .any(|goal| goal.category == "eat_food" && goal.status == GoalStatus::Completed));
         let followed = runtime.follow_npc_with_institutions(
-            NpcId(501), SimInstant::from_ticks(20), 20,
+            NpcId(501), SimInstant::from_ticks(40), 20,
         ).unwrap();
         assert_eq!(followed.shopping_plan, None);
         assert_eq!(followed.population.inventory.get(&5), None);
