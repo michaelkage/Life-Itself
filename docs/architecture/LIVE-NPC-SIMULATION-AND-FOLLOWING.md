@@ -108,13 +108,13 @@ NPC object selection is deterministic: only objects matching the requested capab
 
 The lifecycle is explicit:
 
-1. `identify_and_approach_object` reserves the nearest usable target and records discovery, reservation and approach evidence.
+1. `identify_and_approach_object` reserves the nearest usable target for ordinary capability-driven goals. When an upstream planner has already selected a concrete target, `identify_specific_object_and_approach` uses `WorldObjectLedger::reserve_exact` so the simulation cannot silently substitute a different nearby object.
 2. The host navigation adapter moves the NPC. The population layer does not teleport or invent movement.
 3. `start_reserved_object_interaction` requires the host-reported NPC position to be within the interaction radius and revalidates access and availability.
 4. Progress advances in simulation ticks and is visible in the activity ledger and follow snapshot.
 5. Completion commits the object consequence and releases the reservation. Taking a finite-stock item decrements world stock; interruption or loss of availability releases the reservation without consuming it.
 
-Object events are stored with the authoritative population state and exposed through `NpcFollowSnapshot.recent_object_events`. The observer can see what the NPC identified, which object was reserved, the approach, interaction progress, completion, and interruption reason. The follow view does not fabricate camera-side activity. The population Decision LOD can resolve an active goal's declared object capability from the action catalog, select and reserve the nearest usable object, and emit the approach evidence in the same population-tick event. The host supplies the current actor positions through the population tick options; without a live position the decision layer does not guess one.
+Object events are stored with the authoritative population state and exposed through `NpcFollowSnapshot.recent_object_events`. The observer can see what the NPC identified, which object was reserved, the approach, interaction progress, completion, and interruption reason. The follow view does not fabricate camera-side activity. Exact reservations validate ownership, availability, capability and exclusive occupancy against the selected object ID; a stale or already-reserved selection fails rather than falling back to another object. The population Decision LOD can resolve an active goal's declared object capability from the action catalog, select and reserve the nearest usable object, and emit the approach evidence in the same population-tick event. The host supplies the current actor positions through the population tick options; without a live position the decision layer does not guess one.
 
 These object operations stage object and activity ledgers together. When invoked inside the simulation's whole-tick transaction, a later stage failure rolls back both. The object ledger is serializable and therefore participates in population snapshots/checkpoints.
 
