@@ -785,7 +785,7 @@ impl SimulationRuntime {
                         };
                         state.economy.complete_shopping_goal(owner.0, goal_id.0, transaction_id)?;
                         let quantity = u32::try_from(receipt.units)
-                            .map_err(|_| PopulationError::InvalidGoalScale)?;
+                            .map_err(|_| PopulationError::InventoryQuantityOverflow)?;
                         state.population.actions.deliver_inventory(
                             *owner, transaction_id.0, plan.listing.0, quantity,
                         )?;
