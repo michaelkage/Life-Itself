@@ -1028,7 +1028,7 @@ mod tests {
     use super::*;
     use sre_institutions::{InstitutionEventId, PressureEvent, PressureSource};
     use sre_core::{EntityId, EventId};
-    use sre_economy::{AccountId, ApplyOutcome, CurrencyCode, LedgerAccount, Money, TransactionId};
+    use sre_economy::{AccountId, ApplyOutcome, CommerceNeedProfile, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
     use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, GoalBook, GoalId, GoalStatus, NeedEffect, NeedGoalBinding, NeedKind, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
     use std::collections::{BTreeMap, BTreeSet};
@@ -1722,6 +1722,93 @@ mod tests {
         let follow = runtime.state().population.follow_npc(NpcId(80), SimInstant::from_ticks(1), 10).unwrap();
         assert_eq!(follow.active_activity.unwrap().status, sre_population::ActivityStatus::Approaching);
         assert_eq!(follow.recent_object_events.last().unwrap().object, WorldObjectId(800));
+    }
+
+    #[test]
+    fn measured_need_selects_shop_approaches_inspects_purchases_and_delivers_goods() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(501), NpcRecord {
+            id: NpcId(501), household: HouseholdId(501), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(501), status: PresenceStatus::AtLocation, location: LocationId(20),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.initialize_npc_needs(
+            NpcId(501), BTreeMap::from([(NeedKind::Hunger, 800)]),
+        ).unwrap();
+        let shop_position = WorldPosition { x_mm: 500, y_mm: 0, z_mm: 0 };
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(100), kind: WorldObjectKind::ServicePoint,
+            name: "Food shop".into(), location: LocationId(20), position: shop_position,
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Inspect]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        state.economy.commerce.register_listing(sre_economy::CommerceListing {
+            id: GoodId(5), seller: 1, seller_account: AccountId(1), name: "Rice".into(),
+            currency: CurrencyCode::new("USD").unwrap(), base_unit_price_minor: 100,
+            available_units: 5, max_elasticity_bps: 0, fulfilled_demand_units: 0,
+        }).unwrap();
+        state.economy.register_customer_wallet(501, AccountId(2)).unwrap();
+        state.economy.register_shopfront(sre_economy::CommerceShopfront {
+            id: 10, world_object_id: 100, location_id: 20,
+            listings: BTreeSet::from([GoodId(5)]),
+        }).unwrap();
+
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_need_goal("shop_food", NeedGoalBinding {
+            need: NeedKind::Hunger, threshold_milli: 600, priority_milli: 900,
+        }).unwrap();
+        catalog.bind_shopping_profile("shop_food", CommerceNeedProfile {
+            category: "shop_food".into(),
+            acceptable_goods: BTreeSet::from([GoodId(5)]),
+            desired_units: 2,
+        }).unwrap();
+
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let first_options = PopulationTickOptions {
+            action_catalog: Some(&catalog), ..PopulationTickOptions::empty()
+        };
+        runtime.execute_population_tick_with_households(
+            SimInstant::from_ticks(1), &LodCadence::default(),
+            &BTreeMap::new(), &BTreeSet::new(), first_options,
+        ).unwrap();
+        let followed = runtime.follow_npc_with_institutions(
+            NpcId(501), SimInstant::from_ticks(1), 10,
+        ).unwrap();
+        assert_eq!(followed.shopping_plan.as_ref().unwrap().shopfront, 10);
+        assert_eq!(followed.population.active_activity.unwrap().status, sre_population::ActivityStatus::Approaching);
+
+        let positions = BTreeMap::from([(NpcId(501), shop_position)]);
+        for tick in 2..=6 {
+            let options = PopulationTickOptions {
+                action_catalog: Some(&catalog), object_positions: Some(&positions),
+                ..PopulationTickOptions::empty()
+            };
+            runtime.execute_population_tick_with_households(
+                SimInstant::from_ticks(tick), &LodCadence::default(),
+                &BTreeMap::new(), &BTreeSet::new(), options,
+            ).unwrap();
+        }
+        let receipt = runtime.state().economy.commerce.purchase_receipt(TransactionId(1_u64 << 59)).unwrap();
+        assert_eq!(receipt.listing, GoodId(5));
+        assert_eq!(receipt.units, 2);
+        assert_eq!(runtime.state().economy.commerce.listing(GoodId(5)).unwrap().available_units, 3);
+        assert_eq!(runtime.state().population.actions.state(NpcId(501)).unwrap()
+            .inventory.get(&5), Some(&2));
+        assert_eq!(runtime.state().population.npcs[&NpcId(501)].goals.iter().next().unwrap().status,
+            GoalStatus::Completed);
+        let followed = runtime.follow_npc_with_institutions(
+            NpcId(501), SimInstant::from_ticks(6), 20,
+        ).unwrap();
+        assert_eq!(followed.shopping_plan, None);
+        assert_eq!(followed.population.inventory.get(&5), Some(&2));
+        assert!(runtime.journal().records().iter().any(|record|
+            matches!(record.payload, SimulationEvent::CommerceInventoryDelivery(_))
+        ));
     }
 
     #[test]
