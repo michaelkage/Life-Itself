@@ -273,7 +273,7 @@ impl Economy {
             .checked_mul(u128::from(units))
             .ok_or(HouseholdError::ArithmeticOverflow)?;
         let amount = u64::try_from(amount).map_err(|_| HouseholdError::ArithmeticOverflow)?;
-        let available = self.households.available_budget(household_id, person, category)?
+        let available = self.households.available_budget(household_id, person, &category)?
             .ok_or(HouseholdError::InvalidBudget)?;
         if amount > available {
             return Err(HouseholdError::BudgetExceeded);
@@ -286,7 +286,7 @@ impl Economy {
             return Err(HouseholdError::ConflictingSpend);
         }
         staged.households.record_spend(
-            household_id, person, transaction, category, receipt.total_minor, period,
+            household_id, person, transaction, &category, receipt.total_minor, period,
         )?;
         *self = staged;
         Ok(receipt)
