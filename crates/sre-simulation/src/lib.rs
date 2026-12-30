@@ -11,9 +11,9 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId};
+use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId, WageReceipt, WageSettlementRequest};
 use sre_world::{WorldEvent, WorldState};
-use sre_institutions::{InstitutionEvent, InstitutionState, PersonId, WellbeingBehaviorSignal};
+use sre_institutions::{AttendanceRecord, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WorkforceEvent};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
 use sre_population::{ActionCatalog, ActionEvent, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, PresenceStatus, InteractionCapability, WorldObjectId, WorldObjectKind, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
@@ -54,6 +54,7 @@ pub enum SimulationEvent {
     CommerceSale(CommerceSaleEvent),
     CommerceRestock(CommerceRestockEvent),
     CommerceInventoryDelivery(CommerceInventoryDeliveryEvent),
+    PayrollSettlement(PayrollSettlementEvent),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -88,6 +89,14 @@ pub struct CommerceInventoryDeliveryEvent {
     pub listing: GoodId,
     pub quantity: u32,
     pub transaction: TransactionId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PayrollSettlementEvent {
+    pub attendance: AttendanceRecord,
+    pub workforce_events: Vec<WorkforceEvent>,
+    pub receipt: WageReceipt,
+    pub transaction: LedgerTransaction,
 }
 
 pub struct PopulationTickOptions<'a> {
@@ -422,6 +431,60 @@ impl SimulationRuntime {
             commit,
             committed_sale.expect("successful household purchase tick must publish its sale"),
             committed_delivery.expect("successful household purchase tick must publish inventory delivery"),
+        ))
+    }
+
+    /// Clocks an employee out using host-confirmed worked minutes and pays
+    /// the resulting wage in the same atomic simulation tick.
+    pub fn execute_work_shift_clock_out_and_pay(
+        &mut self,
+        target_tick: SimInstant,
+        shift: ShiftId,
+        person: PersonId,
+        worked_minutes: u32,
+        attendance_event_id: InstitutionEventId,
+        employer_account: sre_economy::AccountId,
+        wage_transaction: TransactionId,
+        period: u64,
+    ) -> Result<(TickCommit, PayrollSettlementEvent), AtomicTickError<CommerceTickError>> {
+        if attendance_event_id.0 == 0 || attendance_event_id.0 >= (1_u64 << 58)
+            || wage_transaction.0 == 0 || wage_transaction.0 >= (1_u64 << 58)
+        {
+            return Err(AtomicTickError::Stage(CommerceTickError::PayrollTransactionIdOutOfRange));
+        }
+        if self.runtime.state().economy.payroll_market().receipt(attendance_event_id.0).is_some() {
+            return Err(AtomicTickError::Stage(CommerceTickError::AttendanceAlreadyPaid));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let (attendance, workforce_events) = state.institutions.workforce.record_attendance(
+                attendance_event_id, shift, person, target_tick.ticks(), worked_minutes,
+            ).map_err(CommerceTickError::Institution)?;
+            let receipt = state.economy.settle_attendance_wage(WageSettlementRequest {
+                attendance_event_id: attendance_event_id.0,
+                transaction: wage_transaction,
+                person: attendance.person.0,
+                employer_account,
+                worked_minutes: attendance.worked_minutes,
+                hourly_wage_minor: attendance.hourly_wage_minor,
+                period,
+            }).map_err(CommerceTickError::Payroll)?;
+            let transaction = state.economy.ledger.transaction(wage_transaction)
+                .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
+            let settlement = PayrollSettlementEvent {
+                attendance, workforce_events, receipt, transaction,
+            };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 59) | attendance_event_id.0),
+                order: event_order(target_tick, 30, sre_core::EntityId::new(person.0), 0),
+                payload: SimulationEvent::PayrollSettlement(settlement.clone()),
+            });
+            committed = Some(settlement);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((
+            commit,
+            committed.expect("successful payroll tick must publish its settlement"),
         ))
     }
 
@@ -799,6 +862,14 @@ pub enum CommerceTickError {
     CustomerNotAtShop,
     #[error("NPC has not completed an inspection of this shopfront")]
     ShopNotInspected,
+    #[error("purchased quantity exceeds the NPC inventory quantity range")]
+    PayrollTransactionIdOutOfRange,
+    #[error("attendance event has already been paid")]
+    AttendanceAlreadyPaid,
+    #[error(transparent)]
+    Institution(#[from] InstitutionError),
+    #[error(transparent)]
+    Payroll(#[from] sre_economy::PayrollError),
     #[error("purchased quantity exceeds the NPC inventory quantity range")]
     InventoryDeliveryQuantityOverflow,
     #[error("purchased goods could not be committed to NPC inventory")]
