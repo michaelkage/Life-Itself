@@ -900,7 +900,7 @@ impl PopulationState {
     pub fn complete_object_interaction(
         &mut self, owner: NpcId, tick: SimInstant,
     ) -> Result<WorldObjectEvent, PopulationError> {
-        self.complete_object_interaction_with_need_effects(owner, tick, &[])
+        self.complete_object_interaction_with_need_effects(owner, tick, &[], true)
     }
 
     pub fn complete_object_interaction_with_catalog(
@@ -908,13 +908,23 @@ impl PopulationState {
     ) -> Result<WorldObjectEvent, PopulationError> {
         let reservation = self.objects.reservation_for(owner).cloned()
             .ok_or(ObjectError::NoReservation(owner))?;
+        let goal_id = self.activities.active(owner).and_then(|activity| match &activity.purpose {
+            ActivityPurpose::Goal(goal) => Some(*goal),
+            _ => None,
+        });
+        let complete_goal = goal_id.is_none_or(|goal_id| {
+            self.npcs.get(&owner)
+                .and_then(|npc| npc.goals.get(goal_id))
+                .is_none_or(|goal| catalog.shopping_profile(&goal.category).is_none())
+        });
         self.complete_object_interaction_with_need_effects(
-            owner, tick, catalog.object_need_effects(reservation.object),
+            owner, tick, catalog.object_need_effects(reservation.object), complete_goal,
         )
     }
 
     fn complete_object_interaction_with_need_effects(
         &mut self, owner: NpcId, tick: SimInstant, need_effects: &[NeedEffect],
+        complete_goal: bool,
     ) -> Result<WorldObjectEvent, PopulationError> {
         let reservation = self.objects.reservation_for(owner).cloned()
             .ok_or(ObjectError::NoReservation(owner))?;
@@ -927,8 +937,10 @@ impl PopulationState {
             _ => None,
         });
         let mut staged_goals = self.npcs.get(&owner).ok_or(PopulationError::RosterMismatch)?.goals.clone();
-        if let Some(goal) = goal_id {
-            staged_goals.update_progress(goal, 1_000, None)?;
+        if complete_goal {
+            if let Some(goal) = goal_id {
+                staged_goals.update_progress(goal, 1_000, None)?;
+            }
         }
         let mut staged_actions = self.actions.clone();
         staged_actions.apply_object_completion_with_need_effects(
