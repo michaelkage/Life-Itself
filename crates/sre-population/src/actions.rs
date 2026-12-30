@@ -217,6 +217,7 @@ impl ActionCatalog {
     ) -> Result<(), ActionError> {
         let category = category.into();
         if category.trim().is_empty() || profile.category != category
+            || !self.need_goal_bindings.contains_key(&category)
             || profile.acceptable_goods.is_empty() || profile.desired_units == 0 {
             return Err(ActionError::InvalidShoppingProfileBinding);
         }
