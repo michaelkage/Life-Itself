@@ -74,6 +74,8 @@ pub enum HouseholdError {
     ArithmeticOverflow,
     #[error(transparent)]
     Economy(#[from] EconomyError),
+    #[error(transparent)]
+    Commerce(#[from] crate::CommerceError),
 }
 
 impl HouseholdRegistry {
@@ -226,8 +228,10 @@ impl Economy {
         staged.households.register(&staged, household.clone())?;
         for member in household.members.keys() {
             let person = member.0;
-            if staged.commerce.customer_account(person).is_none() {
-                staged.commerce.customer_accounts.insert(person, household.shared_wallet);
+            match staged.commerce.customer_account(person) {
+                Some(existing) if existing == household.shared_wallet => {}
+                Some(_) => return Err(HouseholdError::DuplicateOrInvalidMember),
+                None => staged.register_customer_wallet(person, household.shared_wallet)?,
             }
         }
         *self = staged;
