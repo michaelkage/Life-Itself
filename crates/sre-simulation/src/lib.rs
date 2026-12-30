@@ -11,7 +11,7 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId, WageReceipt, WageSettlementRequest};
+use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan, TransactionId, WageReceipt, WageSettlementRequest};
 use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{AttendanceRecord, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WorkforceEvent};
 use thiserror::Error;
@@ -155,6 +155,7 @@ impl<'a> PopulationTickOptions<'a> {
 pub struct NpcInstitutionObservation {
     pub population: NpcFollowSnapshot,
     pub wellbeing: WellbeingBehaviorSignal,
+    pub shopping_plan: Option<ShoppingPlan>,
 }
 
 fn validate_npc_shop_visit(
@@ -235,7 +236,12 @@ impl SimulationRuntime {
         let state = self.runtime.state();
         let population = state.population.follow_npc(owner, observed_at, recent_limit)?;
         let wellbeing = state.institutions.wellbeing.behavior_signal(PersonId(owner.0));
-        Some(NpcInstitutionObservation { population, wellbeing })
+        let shopping_plan = state.population.npcs.get(&owner).and_then(|record| {
+            record.goals.iter()
+                .filter(|goal| goal.status == GoalStatus::Active)
+                .find_map(|goal| state.economy.shopping_plan_for_goal(owner.0, goal.id.0).cloned())
+        });
+        Some(NpcInstitutionObservation { population, wellbeing, shopping_plan })
     }
 
     /// Settles a concrete market purchase inside the same atomic tick and
