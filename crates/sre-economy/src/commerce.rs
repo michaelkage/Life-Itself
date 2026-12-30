@@ -79,6 +79,29 @@ pub struct CommerceShopfront {
     pub listings: std::collections::BTreeSet<GoodId>,
 }
 
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommerceNeedProfile {
+    pub category: String,
+    pub acceptable_goods: std::collections::BTreeSet<GoodId>,
+    pub desired_units: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ShoppingPlan {
+    pub customer: u64,
+    pub category: String,
+    pub wallet: AccountId,
+    pub shopfront: u64,
+    pub world_object_id: u64,
+    pub location_id: u64,
+    pub listing: GoodId,
+    pub units: u64,
+    pub unit_price_minor: u64,
+    pub total_minor: u64,
+    pub currency: super::CurrencyCode,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PurchaseRequest {
     pub transaction: TransactionId,
@@ -134,6 +157,8 @@ pub enum CommerceError {
     InvalidShopfront,
     #[error("good is not sold at this shopfront")]
     GoodNotSoldHere,
+    #[error("shopping profile is invalid")]
+    InvalidShoppingProfile,
     #[error("numeric arithmetic overflow")]
     ArithmeticOverflow,
     #[error(transparent)]
@@ -218,6 +243,57 @@ impl CommerceMarket {
 }
 
 impl Economy {
+
+    /// Returns the cheapest currently affordable physical shop for an explicit need profile.
+    /// This is a quote only: it never reserves inventory or changes balances.
+    pub fn plan_customer_shopping(
+        &self,
+        customer: u64,
+        profile: &CommerceNeedProfile,
+    ) -> Result<Option<ShoppingPlan>, CommerceError> {
+        if profile.category.trim().is_empty() || profile.acceptable_goods.is_empty()
+            || profile.desired_units == 0 {
+            return Err(CommerceError::InvalidShoppingProfile);
+        }
+        let wallet_id = self.commerce.customer_account(customer)
+            .ok_or(CommerceError::UnknownCustomer)?;
+        let wallet = self.ledger.account(wallet_id)
+            .ok_or(EconomyError::UnknownAccount(wallet_id))?;
+        let mut best: Option<ShoppingPlan> = None;
+        for front in self.commerce.shopfronts.values() {
+            for good in front.listings.intersection(&profile.acceptable_goods) {
+                let Some(listing) = self.commerce.listing(*good) else { continue; };
+                if listing.available_units == 0 || listing.currency != wallet.currency { continue; }
+                let unit_price = listing.unit_price_minor()?;
+                if unit_price == 0 { continue; }
+                let stock_limited = profile.desired_units.min(listing.available_units);
+                let affordable = if wallet.allow_overdraft {
+                    stock_limited
+                } else {
+                    u64::try_from(wallet.debit_balance.max(0)).unwrap_or(0) / unit_price
+                };
+                let units = stock_limited.min(affordable);
+                if units == 0 { continue; }
+                let total = u128::from(unit_price).checked_mul(u128::from(units))
+                    .ok_or(CommerceError::ArithmeticOverflow)?;
+                let candidate = ShoppingPlan {
+                    customer, category: profile.category.clone(), wallet: wallet_id,
+                    shopfront: front.id, world_object_id: front.world_object_id,
+                    location_id: front.location_id, listing: *good, units,
+                    unit_price_minor: unit_price,
+                    total_minor: u64::try_from(total).map_err(|_| CommerceError::ArithmeticOverflow)?,
+                    currency: listing.currency.clone(),
+                };
+                let replace = best.as_ref().map_or(true, |current| {
+                    (candidate.total_minor, candidate.shopfront, candidate.listing)
+                        < (current.total_minor, current.shopfront, current.listing)
+                });
+                if replace { best = Some(candidate); }
+            }
+        }
+        Ok(best)
+    }
+
     /// Associates a customer identity with an authoritative ledger wallet.
     pub fn register_customer_wallet(&mut self, customer: u64, account: AccountId) -> Result<(), CommerceError> {
         if customer == 0 || self.ledger.account(account).is_none()
@@ -455,6 +531,57 @@ mod tests {
         assert_eq!(economy.commerce.listing(GoodId(1)).unwrap().available_units, 9);
         assert_eq!(economy.purchase_at_shopfront(TransactionId(47), 7, 10, GoodId(99), 1),
             Err(CommerceError::GoodNotSoldHere));
+    }
+
+
+    #[test]
+    fn shopping_quote_selects_cheapest_affordable_physical_shopfront() {
+        let mut economy = funded_economy();
+        economy.register_customer_wallet(7, AccountId(2)).unwrap();
+        economy.register_listing(CommerceListing {
+            id: GoodId(2), seller: 10, seller_account: AccountId(1),
+            name: "Rice small bag".into(), currency: CurrencyCode::new("NGN").unwrap(),
+            base_unit_price_minor: 20_000, available_units: 20,
+            max_elasticity_bps: 0, fulfilled_demand_units: 0,
+        }).unwrap();
+        economy.register_shopfront(CommerceShopfront {
+            id: 20, world_object_id: 200, location_id: 30,
+            listings: std::collections::BTreeSet::from([GoodId(1)]),
+        }).unwrap();
+        economy.register_shopfront(CommerceShopfront {
+            id: 10, world_object_id: 100, location_id: 20,
+            listings: std::collections::BTreeSet::from([GoodId(2)]),
+        }).unwrap();
+        let profile = CommerceNeedProfile {
+            category: "hunger".into(),
+            acceptable_goods: std::collections::BTreeSet::from([GoodId(1), GoodId(2)]),
+            desired_units: 3,
+        };
+        let plan = economy.plan_customer_shopping(7, &profile).unwrap().unwrap();
+        assert_eq!(plan.shopfront, 10);
+        assert_eq!(plan.listing, GoodId(2));
+        assert_eq!(plan.units, 3);
+        assert_eq!(plan.total_minor, 60_000);
+        assert_eq!(economy.commerce.listing(GoodId(2)).unwrap().available_units, 20);
+        assert_eq!(economy.ledger.account(AccountId(2)).unwrap().debit_balance, 100_000);
+    }
+
+    #[test]
+    fn shopping_quote_returns_partial_quantity_within_available_funds() {
+        let mut economy = funded_economy();
+        economy.register_customer_wallet(7, AccountId(2)).unwrap();
+        economy.register_shopfront(CommerceShopfront {
+            id: 10, world_object_id: 100, location_id: 20,
+            listings: std::collections::BTreeSet::from([GoodId(1)]),
+        }).unwrap();
+        let profile = CommerceNeedProfile {
+            category: "hunger".into(),
+            acceptable_goods: std::collections::BTreeSet::from([GoodId(1)]),
+            desired_units: 3,
+        };
+        let plan = economy.plan_customer_shopping(7, &profile).unwrap().unwrap();
+        assert_eq!(plan.units, 2);
+        assert_eq!(plan.total_minor, 100_000);
     }
 
     #[test]
