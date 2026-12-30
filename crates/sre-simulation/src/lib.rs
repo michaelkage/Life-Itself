@@ -1797,8 +1797,8 @@ mod tests {
         let followed = runtime.follow_npc_with_institutions(
             NpcId(501), SimInstant::from_ticks(1), 10,
         ).unwrap();
-        assert_eq!(followed.shopping_plan.as_ref().unwrap().shopfront, 10);
-        assert_eq!(followed.population.active_activity.unwrap().status, sre_population::ActivityStatus::Approaching);
+        assert_eq!(followed.shopping_plan.as_ref().expect("need-driven shopping plan should be persisted").shopfront, 10);
+        assert_eq!(followed.population.active_activity.expect("exact shop reservation should create an approach activity").status, sre_population::ActivityStatus::Approaching);
 
         let positions = BTreeMap::from([(NpcId(501), shop_position)]);
         for tick in 2..=6 {
@@ -1811,13 +1811,13 @@ mod tests {
                 &BTreeMap::new(), &BTreeSet::new(), options,
             ).unwrap();
         }
-        let receipt = runtime.state().economy.commerce.purchase_receipt(TransactionId(1_u64 << 59)).unwrap();
+        let receipt = runtime.state().economy.commerce.purchase_receipt(TransactionId(1_u64 << 59)).expect("completed inspection should trigger the autonomous purchase");
         assert_eq!(receipt.listing, GoodId(5));
         assert_eq!(receipt.units, 2);
-        assert_eq!(runtime.state().economy.commerce.listing(GoodId(5)).unwrap().available_units, 3);
-        assert_eq!(runtime.state().population.actions.state(NpcId(501)).unwrap()
+        assert_eq!(runtime.state().economy.commerce.listing(GoodId(5)).expect("purchased listing should remain registered").available_units, 3);
+        assert_eq!(runtime.state().population.actions.state(NpcId(501)).expect("NPC action state should remain present")
             .inventory.get(&5), None);
-        assert_eq!(runtime.state().population.actions.state(NpcId(501)).unwrap()
+        assert_eq!(runtime.state().population.actions.state(NpcId(501)).expect("NPC action state should remain present")
             .needs.get(&NeedKind::Hunger), Some(&400));
         assert!(runtime.state().population.npcs[&NpcId(501)].goals.iter()
             .any(|goal| goal.category == "shop_food" && goal.status == GoalStatus::Completed));
