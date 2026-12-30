@@ -181,6 +181,55 @@ impl WorldObjectLedger {
         Ok(result)
     }
 
+    /// Reserves one explicitly selected object. This is used when a higher-level
+    /// planner has already selected a concrete shop, workstation or resource;
+    /// it must not silently substitute a different nearest object.
+    pub fn reserve_exact(
+        &mut self,
+        npc: NpcId,
+        object_id: WorldObjectId,
+        capability: InteractionCapability,
+        tick: SimInstant,
+    ) -> Result<ObjectReservation, ObjectError> {
+        let mut staged = self.clone();
+        let result = staged.reserve_exact_inner(npc, object_id, capability, tick)?;
+        *self = staged;
+        Ok(result)
+    }
+
+    fn reserve_exact_inner(
+        &mut self,
+        npc: NpcId,
+        object_id: WorldObjectId,
+        capability: InteractionCapability,
+        tick: SimInstant,
+    ) -> Result<ObjectReservation, ObjectError> {
+        if self.reservation_for(npc).is_some() {
+            return Err(ObjectError::NpcAlreadyReserved(npc));
+        }
+        let object = self.objects.get(&object_id).ok_or(ObjectError::UnknownObject(object_id))?;
+        if !object.usable_by(npc, capability) {
+            return Err(ObjectError::NoLongerUsable(object_id));
+        }
+        let id = self.next_reservation_id.checked_add(1).ok_or(ObjectError::ReservationIdExhausted)?;
+        let object = self.objects.get_mut(&object_id).expect("validated object exists");
+        object.interaction = ObjectInteractionState::Reserved { npc, reservation_id: id, since: tick };
+        let reservation = ObjectReservation { id, npc, object: object_id, capability, reserved_tick: tick };
+        self.reservations.insert(id, reservation.clone());
+        self.next_reservation_id = id;
+        let object_name = object.name.clone();
+        let object_position = object.position;
+        self.emit(
+            npc, object_id, tick, ObjectEventKind::Discovered, capability,
+            format!("selected usable {object_name} {}", object_id.0), object_position, 0,
+        )?;
+        self.emit(
+            npc, object_id, tick, ObjectEventKind::Reserved, capability,
+            format!("reserved selected {object_name} exclusively"), object_position, 0,
+        )?;
+        Ok(reservation)
+    }
+
     fn reserve_nearest_inner(
         &mut self, npc: NpcId, position: WorldPosition, capability: InteractionCapability,
         tick: SimInstant,
