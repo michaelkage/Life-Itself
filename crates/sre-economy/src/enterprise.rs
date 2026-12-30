@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::{
-    AccountId, Economy, EconomyError, GoodId, Ledger, LedgerTransaction, Posting,
+    AccountId, Economy, EconomyError, GoodId, LedgerTransaction, Posting,
     Side, TransactionId,
 };
 
