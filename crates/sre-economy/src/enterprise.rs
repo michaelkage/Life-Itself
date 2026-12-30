@@ -251,6 +251,12 @@ impl Economy {
         if self.ledger.account(site.treasury_account).is_none() {
             return Err(EconomyError::UnknownAccount(site.treasury_account).into());
         }
+        if self.ledger.account(site.operating_cost_account).is_none() {
+            return Err(EconomyError::UnknownAccount(site.operating_cost_account).into());
+        }
+        if site.treasury_account == site.operating_cost_account {
+            return Err(EnterpriseError::InvalidValue);
+        }
         self.enterprises.register_site(site)
     }
 
