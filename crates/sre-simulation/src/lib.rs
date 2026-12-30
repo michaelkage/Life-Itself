@@ -871,19 +871,29 @@ impl SimulationRuntime {
                 if let Some((choice, category)) = choice_and_category {
                     if let Some(catalog) = options.action_catalog {
                         if let Some(profile) = catalog.shopping_profile(&category).cloned() {
-                            if state.population.activities.active(*owner).is_none() {
-                                if let Some(plan) = state.economy.plan_shopping_for_goal(
-                                    owner.0, choice.goal_id.0, &profile,
-                                )? {
-                                    let object_id = WorldObjectId(plan.world_object_id);
-                                    let object = state.population.objects.get(object_id)
-                                        .ok_or(ObjectError::UnknownObject(object_id))?;
-                                    if object.kind != WorldObjectKind::ServicePoint
-                                        || object.location.0 != plan.location_id
-                                        || !object.capabilities.contains(&InteractionCapability::Inspect)
-                                    {
-                                        return Err(PopulationError::InvalidShoppingShopfront);
-                                    }
+                            if let Some(plan) = state.economy.plan_shopping_for_goal(
+                                owner.0, choice.goal_id.0, &profile,
+                            )? {
+                                let object_id = WorldObjectId(plan.world_object_id);
+                                let object = state.population.objects.get(object_id)
+                                    .ok_or(ObjectError::UnknownObject(object_id))?;
+                                if object.kind != WorldObjectKind::ServicePoint
+                                    || object.location.0 != plan.location_id
+                                    || !object.capabilities.contains(&InteractionCapability::Inspect)
+                                {
+                                    return Err(PopulationError::InvalidShoppingShopfront);
+                                }
+                                let goal_created_tick = state.population.npcs.get(owner)
+                                    .and_then(|npc| npc.goals.get(choice.goal_id))
+                                    .map(|goal| goal.created_tick)
+                                    .ok_or(PopulationError::UnknownGoal(choice.goal_id))?;
+                                let inspection_completed = state.population.objects.events(*owner).any(|event| {
+                                    event.object == object_id
+                                        && event.capability == InteractionCapability::Inspect
+                                        && event.kind == sre_population::ObjectEventKind::Completed
+                                        && event.tick > goal_created_tick
+                                });
+                                if !inspection_completed && state.population.activities.active(*owner).is_none() {
                                     match state.population.identify_specific_object_and_approach(
                                         *owner, object_id, InteractionCapability::Inspect,
                                         ActivityPurpose::Goal(choice.goal_id), target_tick,
