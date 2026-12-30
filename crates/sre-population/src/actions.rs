@@ -313,6 +313,10 @@ pub struct ActionRuntime {
     next_event_id: BTreeMap<NpcId, u64>,
 }
 
+fn inventory_available_fact(item_id: u64) -> String {
+    format!("inventory/{item_id}/available")
+}
+
 impl ActionRuntime {
     pub fn state(&self, owner: NpcId) -> Option<&NpcActionState> { self.npcs.get(&owner) }
     pub fn events(&self, owner: NpcId) -> impl Iterator<Item = &ActionEvent> {
@@ -358,6 +362,7 @@ impl ActionRuntime {
             let current = staged.inventory.get(&object_id).copied().unwrap_or(0);
             let next = current.checked_add(1).ok_or(ActionError::InventoryOverflow(object_id))?;
             staged.inventory.insert(object_id, next);
+            staged.facts.insert(inventory_available_fact(object_id));
         }
         for effect in need_effects {
             let current = staged.needs.get(&effect.need).copied()
@@ -391,7 +396,16 @@ impl ActionRuntime {
         if inventory.iter().any(|(item, _)| *item == 0) { return Err(ActionError::InvalidInventoryEffect); }
         let state = self.npcs.entry(owner).or_default();
         if state.active.is_some() || state.plan.is_some() { return Err(ActionError::StateInUse(owner)); }
+        let previous_items: Vec<_> = state.inventory.keys().copied().collect();
+        for item_id in previous_items {
+            state.facts.remove(&inventory_available_fact(item_id));
+        }
         state.inventory = inventory;
+        for (item_id, quantity) in &state.inventory {
+            if *quantity > 0 {
+                state.facts.insert(inventory_available_fact(*item_id));
+            }
+        }
         Ok(())
     }
 
@@ -420,6 +434,7 @@ impl ActionRuntime {
         let next = current.checked_add(quantity)
             .ok_or(ActionError::InventoryOverflow(item_id))?;
         staged.inventory.insert(item_id, next);
+        staged.facts.insert(inventory_available_fact(item_id));
         staged.applied_inventory_deliveries.insert(event_id, (item_id, quantity));
         *state = staged;
         Ok(())
@@ -595,8 +610,13 @@ impl ActionRuntime {
                 InventoryEffectKind::Consume => current.checked_sub(effect.quantity).ok_or(ActionError::InventoryUnderflow(effect.item_id))?,
                 InventoryEffectKind::Produce => current.checked_add(effect.quantity).ok_or(ActionError::InventoryOverflow(effect.item_id))?,
             };
-            if next == 0 { state.inventory.remove(&effect.item_id); }
-            else { state.inventory.insert(effect.item_id, next); }
+            if next == 0 {
+                state.inventory.remove(&effect.item_id);
+                state.facts.remove(&inventory_available_fact(effect.item_id));
+            } else {
+                state.inventory.insert(effect.item_id, next);
+                state.facts.insert(inventory_available_fact(effect.item_id));
+            }
         }
         for effect in catalog.need_effects(active.action_id) {
             let current = state.needs.get(&effect.need).copied()
