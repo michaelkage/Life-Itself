@@ -11,7 +11,7 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, HouseholdError, HouseholdPersonId, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId};
+use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, TransactionId};
 use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{InstitutionEvent, InstitutionState, PersonId, WellbeingBehaviorSignal};
 use thiserror::Error;
@@ -387,10 +387,15 @@ impl SimulationRuntime {
         let mut committed_sale = None;
         let mut committed_delivery = None;
         let commit = self.execute_tick(target_tick, |state, events| {
-            let receipt = state.economy.purchase_for_household(
-                transaction_id, HouseholdPersonId(npc.0), shopfront_id,
-                listing, units, category, budget_period,
-            ).map_err(CommerceTickError::Household)?;
+            let receipt = state.economy.purchase_for_household(HouseholdPurchaseRequest {
+                transaction: transaction_id,
+                person: HouseholdPersonId(npc.0),
+                shopfront: shopfront_id,
+                listing,
+                units,
+                category: category.to_owned(),
+                period: budget_period,
+            }).map_err(CommerceTickError::Household)?;
             let transaction = state.economy.ledger.transaction(transaction_id)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let sale = CommerceSaleEvent { receipt, transaction };
