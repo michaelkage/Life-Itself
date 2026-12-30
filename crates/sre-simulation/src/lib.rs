@@ -92,6 +92,28 @@ pub struct CommerceInventoryDeliveryEvent {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NpcHouseholdShopPurchaseCommand {
+    pub npc: NpcId,
+    pub shopfront_id: u64,
+    pub listing: GoodId,
+    pub units: u64,
+    pub category: String,
+    pub budget_period: u64,
+    pub transaction_id: TransactionId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ShiftWageSettlementCommand {
+    pub shift: ShiftId,
+    pub person: PersonId,
+    pub worked_minutes: u32,
+    pub attendance_event_id: InstitutionEventId,
+    pub employer_account: sre_economy::AccountId,
+    pub wage_transaction: TransactionId,
+    pub period: u64,
+}
+
 pub struct PayrollSettlementEvent {
     pub attendance: AttendanceRecord,
     pub workforce_events: Vec<WorkforceEvent>,
@@ -376,14 +398,11 @@ impl SimulationRuntime {
     pub fn execute_npc_household_shop_purchase_and_deliver(
         &mut self,
         target_tick: SimInstant,
-        npc: NpcId,
-        shopfront_id: u64,
-        listing: GoodId,
-        units: u64,
-        category: &str,
-        budget_period: u64,
-        transaction_id: TransactionId,
+        command: NpcHouseholdShopPurchaseCommand,
     ) -> Result<(TickCommit, CommerceSaleEvent, CommerceInventoryDeliveryEvent), AtomicTickError<CommerceTickError>> {
+        let NpcHouseholdShopPurchaseCommand {
+            npc, shopfront_id, listing, units, category, budget_period, transaction_id,
+        } = command;
         if transaction_id.0 == 0 || transaction_id.0 >= (1_u64 << 60) {
             return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
         }
@@ -402,7 +421,7 @@ impl SimulationRuntime {
                 shopfront: shopfront_id,
                 listing,
                 units,
-                category: category.to_owned(),
+                category,
                 period: budget_period,
             }).map_err(CommerceTickError::Household)?;
             let transaction = state.economy.ledger.transaction(transaction_id)
@@ -439,14 +458,12 @@ impl SimulationRuntime {
     pub fn execute_work_shift_clock_out_and_pay(
         &mut self,
         target_tick: SimInstant,
-        shift: ShiftId,
-        person: PersonId,
-        worked_minutes: u32,
-        attendance_event_id: InstitutionEventId,
-        employer_account: sre_economy::AccountId,
-        wage_transaction: TransactionId,
-        period: u64,
+        command: ShiftWageSettlementCommand,
     ) -> Result<(TickCommit, PayrollSettlementEvent), AtomicTickError<CommerceTickError>> {
+        let ShiftWageSettlementCommand {
+            shift, person, worked_minutes, attendance_event_id,
+            employer_account, wage_transaction, period,
+        } = command;
         if attendance_event_id.0 == 0 || attendance_event_id.0 >= (1_u64 << 58)
             || wage_transaction.0 == 0 || wage_transaction.0 >= (1_u64 << 58)
         {
@@ -1156,9 +1173,13 @@ mod tests {
         state.institutions.workforce.clock_in(ShiftId(4), PersonId(7), 1).unwrap();
 
         let mut runtime = SimulationRuntime::new(state, SimInstant::from_ticks(1));
+        let command = ShiftWageSettlementCommand {
+            shift: ShiftId(4), person: PersonId(7), worked_minutes: 60,
+            attendance_event_id: InstitutionEventId(500), employer_account: AccountId(1),
+            wage_transaction: TransactionId(501), period: 1,
+        };
         let (commit, settlement) = runtime.execute_work_shift_clock_out_and_pay(
-            SimInstant::from_ticks(2), ShiftId(4), PersonId(7), 60,
-            InstitutionEventId(500), AccountId(1), TransactionId(501), 1,
+            SimInstant::from_ticks(2), command,
         ).unwrap();
         assert_eq!(commit.appended_events, 1);
         assert_eq!(settlement.attendance.worked_minutes, 60);
@@ -1167,8 +1188,7 @@ mod tests {
         assert_eq!(runtime.state().economy.ledger.account(AccountId(2)).unwrap().debit_balance, 250_000);
         assert_eq!(
             runtime.execute_work_shift_clock_out_and_pay(
-                SimInstant::from_ticks(3), ShiftId(4), PersonId(7), 60,
-                InstitutionEventId(500), AccountId(1), TransactionId(501), 1,
+                SimInstant::from_ticks(3), command,
             ),
             Err(AtomicTickError::Stage(CommerceTickError::AttendanceAlreadyPaid)),
         );
