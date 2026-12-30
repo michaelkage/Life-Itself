@@ -12,8 +12,8 @@ use sre_config::GameplayConfig;
 mod commerce;
 mod household;
 mod enterprise;
-pub use enterprise::{BusinessClosure, BusinessStatus, DeliveryId, EnterpriseError, EnterpriseNetwork, ProductionEventId, ProductionReceipt, ProductionRecipe, ProductionSite, ProductionSiteId, RecipeId, Supplier, SupplierId, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId};
-pub use household::{BudgetEnvelope, Household, HouseholdError, HouseholdId, HouseholdMember, HouseholdPersonId, HouseholdRegistry};
+pub use enterprise::{BusinessClosure, BusinessStatus, DeliveryId, EnterpriseError, EnterpriseNetwork, ProductionEventId, ProductionReceipt, ProductionRecipe, ProductionSite, ProductionSiteId, RecipeId, Supplier, SupplierId, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId, SupplyOrderRequest};
+pub use household::{BudgetEnvelope, Household, HouseholdError, HouseholdId, HouseholdMember, HouseholdPersonId, HouseholdPurchaseRequest, HouseholdRegistry};
 pub use commerce::{CommerceError, CommerceListing, CommerceMarket, CommerceNeedProfile, CommerceShopfront, GoodId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
