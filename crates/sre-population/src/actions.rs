@@ -65,6 +65,8 @@ pub struct ActionCatalog {
     object_goal_targets: BTreeMap<String, crate::InteractionCapability>,
     #[serde(default)]
     need_goal_bindings: BTreeMap<String, NeedGoalBinding>,
+    #[serde(default)]
+    shopping_profiles: BTreeMap<String, sre_economy::CommerceNeedProfile>,
 }
 
 
@@ -206,6 +208,29 @@ impl ActionCatalog {
         self.need_goal_bindings.insert(category, binding);
         Ok(())
     }
+    /// Binds a need-driven goal category to an explicit purchasable-goods
+    /// profile. The profile never guesses what satisfies a need.
+    pub fn bind_shopping_profile(
+        &mut self,
+        category: impl Into<String>,
+        profile: sre_economy::CommerceNeedProfile,
+    ) -> Result<(), ActionError> {
+        let category = category.into();
+        if category.trim().is_empty() || profile.category != category
+            || profile.acceptable_goods.is_empty() || profile.desired_units == 0 {
+            return Err(ActionError::InvalidShoppingProfileBinding);
+        }
+        if self.shopping_profiles.contains_key(&category) {
+            return Err(ActionError::DuplicateShoppingProfileBinding(category));
+        }
+        self.shopping_profiles.insert(category, profile);
+        Ok(())
+    }
+
+    pub fn shopping_profile(&self, category: &str) -> Option<&sre_economy::CommerceNeedProfile> {
+        self.shopping_profiles.get(category)
+    }
+
     pub fn need_goal_bindings(&self) -> impl Iterator<Item = (&str, &NeedGoalBinding)> {
         self.need_goal_bindings.iter().map(|(category, binding)| (category.as_str(), binding))
     }
