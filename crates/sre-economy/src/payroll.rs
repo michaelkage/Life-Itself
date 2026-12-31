@@ -71,6 +71,11 @@ impl PayrollMarket {
 }
 
 impl Economy {
+    /// Returns the registered treasury used to pay an employer's actual wages.
+    pub fn employer_account(&self, employer: u64) -> Option<AccountId> {
+        self.payroll.employer_accounts.get(&employer).copied()
+    }
+
     pub fn register_employee_wallet(
         &mut self,
         person: u64,
