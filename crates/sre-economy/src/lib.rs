@@ -13,7 +13,7 @@ mod commerce;
 mod household;
 mod enterprise;
 mod payroll;
-pub use enterprise::{BusinessClosure, BusinessStatus, DeliveryId, EnterpriseError, EnterpriseNetwork, ProductionEventId, ProductionReceipt, ProductionRecipe, ProductionRunRequest, ProductionSite, ProductionSiteId, RecipeId, Supplier, SupplierId, SupplierQuote, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId, SupplyOrderRequest, SupplyProcurementPlan};
+pub use enterprise::{BusinessClosure, BusinessStatus, DeliveryId, EnterpriseError, EnterpriseNetwork, ProductionEventId, ProductionReceipt, ProductionRecipe, ProductionRunRequest, ProductionSite, ProductionSiteId, RecipeId, Supplier, SupplierId, InventoryReorderPolicy, SupplierQuote, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId, SupplyOrderRequest, SupplyProcurementPlan};
 pub use payroll::{PayrollError, PayrollMarket, WageReceipt, WageSettlementRequest};
 pub use household::{BudgetEnvelope, Household, HouseholdError, HouseholdId, HouseholdMember, HouseholdPersonId, HouseholdPurchaseRequest, HouseholdRegistry};
 pub use commerce::{CommerceError, CommerceListing, CommerceMarket, CommerceNeedProfile, CommerceShopfront, GoodId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan};
