@@ -2392,14 +2392,26 @@ mod tests {
     }
 
     #[test]
-    fn production_restock_moves_site_inventory_into_shop_inside_one_journalled_tick() {
+    fn supplier_delivery_production_and_shop_restock_form_one_journalled_chain() {
         let mut state = funded_state();
+        state.economy.register_supplier(sre_economy::Supplier {
+            id: sre_economy::SupplierId(10), name: "Flour supplier".into(),
+            settlement_account: AccountId(1),
+            inventory: [(GoodId(3), 20)].into_iter().collect(),
+            status: sre_economy::BusinessStatus::Operating,
+        }).unwrap();
         state.economy.register_production_site(sre_economy::ProductionSite {
             id: ProductionSiteId(20), name: "Bakery".into(),
             treasury_account: AccountId(2), operating_cost_account: AccountId(1),
-            inventory: [(GoodId(4), 5)].into_iter().collect(),
+            inventory: BTreeMap::new(),
             status: sre_economy::BusinessStatus::Operating,
             capacity_per_batch: 10, operating_cost_per_unit_minor: 0,
+        }).unwrap();
+        state.economy.register_production_recipe(sre_economy::ProductionRecipe {
+            id: sre_economy::RecipeId(30), site: ProductionSiteId(20),
+            inputs_per_batch: [(GoodId(3), 2)].into_iter().collect(),
+            outputs_per_batch: [(GoodId(4), 1)].into_iter().collect(),
+            enabled: true,
         }).unwrap();
         state.economy.commerce.register_listing(sre_economy::CommerceListing {
             id: GoodId(4), seller: 20, seller_account: AccountId(1),
@@ -2411,20 +2423,66 @@ mod tests {
             id: 30, world_object_id: 300, location_id: 30,
             listings: [GoodId(4)].into_iter().collect(),
         }).unwrap();
+
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
-        let (commit, event) = runtime.execute_enterprise_shop_restock(
-            SimInstant::from_ticks(1), TransactionId(901),
+        let (order_tick, order) = runtime.execute_enterprise_supply_order(
+            SimInstant::from_ticks(1),
+            sre_economy::SupplyOrderRequest {
+                id: sre_economy::SupplyOrderId(1),
+                supplier: sre_economy::SupplierId(10),
+                site: ProductionSiteId(20), good: GoodId(3), units: 10,
+                unit_price_minor: 100, payment_transaction: TransactionId(901),
+            },
+        ).unwrap();
+        assert_eq!(order_tick.appended_events, 1);
+        assert!(!order.delivered);
+        assert_eq!(runtime.state().economy.enterprise_network().supplier(
+            sre_economy::SupplierId(10),
+        ).unwrap().inventory.get(&GoodId(3)), Some(&10));
+
+        let (_, delivery) = runtime.execute_enterprise_supply_delivery(
+            SimInstant::from_ticks(2), sre_economy::DeliveryId(1),
+            sre_economy::SupplyOrderId(1),
+        ).unwrap();
+        assert_eq!(delivery.resulting_stock, 10);
+
+        let (_, production) = runtime.execute_enterprise_production(
+            SimInstant::from_ticks(3),
+            ProductionRunRequest {
+                event: sre_economy::ProductionEventId(1),
+                recipe: sre_economy::RecipeId(30), batches: 5,
+                transaction: TransactionId(902),
+            },
+        ).unwrap();
+        assert_eq!(production.consumed.get(&GoodId(3)), Some(&10));
+        assert_eq!(production.produced.get(&GoodId(4)), Some(&5));
+
+        let (restock_tick, restock) = runtime.execute_enterprise_shop_restock(
+            SimInstant::from_ticks(4), TransactionId(903),
             ProductionSiteId(20), 30, GoodId(4), 3,
         ).unwrap();
-        assert_eq!(commit.appended_events, 1);
-        assert_eq!(event.receipt.units, 3);
+        assert_eq!(restock_tick.appended_events, 1);
+        assert_eq!(restock.receipt.units, 3);
         assert_eq!(runtime.state().economy.enterprise_network().site(ProductionSiteId(20))
             .unwrap().inventory.get(&GoodId(4)), Some(&2));
         assert_eq!(runtime.state().economy.commerce.listing(GoodId(4))
             .unwrap().available_units, 3);
+        assert_eq!(runtime.journal().records().len(), 4);
         assert!(matches!(
             &runtime.journal().records()[0].payload,
-            SimulationEvent::EnterpriseShopRestock(found) if found == &event
+            SimulationEvent::EnterpriseSupplyOrder(found) if found == &order
+        ));
+        assert!(matches!(
+            &runtime.journal().records()[1].payload,
+            SimulationEvent::EnterpriseSupplyDelivery(found) if found == &delivery
+        ));
+        assert!(matches!(
+            &runtime.journal().records()[2].payload,
+            SimulationEvent::EnterpriseProduction(found) if found == &production
+        ));
+        assert!(matches!(
+            &runtime.journal().records()[3].payload,
+            SimulationEvent::EnterpriseShopRestock(found) if found.receipt == restock.receipt
         ));
     }
 
