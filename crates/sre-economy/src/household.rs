@@ -348,6 +348,16 @@ mod tests {
             economy.households.available_budget(HouseholdId(1), HouseholdPersonId(11), "food").unwrap(),
             Some(7_000),
         );
+        let quote = economy.plan_customer_shopping(
+            11,
+            &crate::CommerceNeedProfile {
+                category: "food".into(),
+                acceptable_goods: [crate::GoodId(5)].into_iter().collect(),
+                desired_units: 10,
+            },
+        ).unwrap().unwrap();
+        assert_eq!(quote.units, 7);
+        assert_eq!(quote.total_minor, 7_000);
         let receipt = economy.purchase_for_household(HouseholdPurchaseRequest {
             transaction: TransactionId(91),
             person: HouseholdPersonId(11),
