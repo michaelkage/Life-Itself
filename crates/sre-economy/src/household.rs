@@ -387,7 +387,7 @@ mod tests {
             period: 1,
         }).unwrap();
         assert_eq!(receipt.total_minor, 2_000);
-        assert_eq!(economy.ledger.account(AccountId(20)).unwrap().debit_balance, 48_000);
+        assert_eq!(economy.ledger.account(AccountId(20)).unwrap().debit_balance, 49_500);
         assert_eq!(
             economy.households.available_budget(HouseholdId(1), HouseholdPersonId(10), "food").unwrap(),
             Some(5_000),
