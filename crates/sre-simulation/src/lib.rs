@@ -11,7 +11,7 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, BusinessClosure, CommerceError, DeliveryId, Economy, EnterpriseError, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, ProductionReceipt, ProductionRunRequest, ProductionSiteId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId, SupplyOrderRequest, TransactionId, WageReceipt, WageSettlementRequest};
+use sre_economy::{ApplyOutcome, BusinessClosure, CommerceError, DeliveryId, Economy, EnterpriseError, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, ProductionReceipt, ProductionRunRequest, ProductionSiteId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan, SupplyDeliveryReceipt, SupplierQuote, SupplyOrder, SupplyOrderId, SupplyOrderRequest, TransactionId, WageReceipt, WageSettlementRequest};
 use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{AttendanceRecord, EmployerId, EmployerStatus, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WellbeingEvent, WorkforceEvent};
 use thiserror::Error;
@@ -628,6 +628,31 @@ impl SimulationRuntime {
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed.expect("successful supply order must publish its event")))
+    }
+
+    /// Evaluates a real stock shortage against current supplier quotes and,
+    /// when a viable quote exists, pays/reserves that stock and journals the
+    /// order. This is called by a business stock signal, never by a timer.
+    pub fn execute_enterprise_replenishment(
+        &mut self,
+        target_tick: SimInstant,
+        site: ProductionSiteId,
+        good: GoodId,
+        target_stock: u64,
+        quotes: &[SupplierQuote],
+        order_id: SupplyOrderId,
+        payment_transaction: TransactionId,
+    ) -> Result<Option<(TickCommit, EnterpriseSupplyOrderEvent)>, AtomicTickError<CommerceTickError>> {
+        let plan = self.runtime.state().economy.enterprise_network()
+            .plan_replenishment(&self.runtime.state().economy, site, good, target_stock, quotes)
+            .map_err(|error| AtomicTickError::Stage(CommerceTickError::Enterprise(error)))?;
+        let Some(plan) = plan else { return Ok(None) };
+        let request = SupplyOrderRequest {
+            id: order_id, supplier: plan.supplier, site: plan.site, good: plan.good,
+            units: plan.units, unit_price_minor: plan.unit_price_minor,
+            payment_transaction,
+        };
+        self.execute_enterprise_supply_order(target_tick, request).map(Some)
     }
 
     /// Records physical receipt of reserved supplier stock at a production site.
