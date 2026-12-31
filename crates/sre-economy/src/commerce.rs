@@ -271,6 +271,16 @@ impl Economy {
             .ok_or(CommerceError::UnknownCustomer)?;
         let wallet = self.ledger.account(wallet_id)
             .ok_or(EconomyError::UnknownAccount(wallet_id))?;
+        // A household quote must respect the same active category envelope
+        // that settlement will enforce. Missing household budgets mean no
+        // authorized spend, not unlimited purchasing power.
+        let budget_available = self.households.household_for(
+            crate::HouseholdPersonId(customer),
+        ).map_or(u64::MAX, |household| {
+            household.budgets.get(&profile.category)
+                .filter(|budget| budget.period == household.current_period)
+                .map_or(0, crate::BudgetEnvelope::available_minor)
+        });
         let mut best: Option<ShoppingPlan> = None;
         for front in self.commerce.shopfronts.values() {
             for good in front.listings.intersection(&profile.acceptable_goods) {
@@ -284,7 +294,8 @@ impl Economy {
                 } else {
                     u64::try_from(wallet.debit_balance.max(0)).unwrap_or(0) / unit_price
                 };
-                let units = stock_limited.min(affordable);
+                let budget_limited = budget_available / unit_price;
+                let units = stock_limited.min(affordable).min(budget_limited);
                 if units == 0 { continue; }
                 let total = u128::from(unit_price).checked_mul(u128::from(units))
                     .ok_or(CommerceError::ArithmeticOverflow)?;
