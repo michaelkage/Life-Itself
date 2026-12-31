@@ -158,6 +158,8 @@ pub enum EnterpriseError {
     SupplierShortage,
     #[error("production site does not have enough input stock")]
     ProductionShortage,
+    #[error("shop listing seller account must be the production site's treasury account")]
+    ShopfrontSellerMismatch,
     #[error("production capacity would be exceeded")]
     CapacityExceeded,
     #[error("delivery or production event was replayed with conflicting details")]
@@ -460,6 +462,11 @@ impl Economy {
         }
         let site = self.enterprises.site(site_id)
             .ok_or(EnterpriseError::UnknownEntity)?;
+        let listing = self.commerce.listing(good)
+            .ok_or(EnterpriseError::UnknownEntity)?;
+        if listing.seller_account != site.treasury_account {
+            return Err(EnterpriseError::ShopfrontSellerMismatch);
+        }
         if site.status != BusinessStatus::Operating
             || site.inventory.get(&good).copied().unwrap_or(0) < units {
             return Err(EnterpriseError::ProductionShortage);
