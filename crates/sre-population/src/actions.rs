@@ -67,6 +67,8 @@ pub struct ActionCatalog {
     need_goal_bindings: BTreeMap<String, NeedGoalBinding>,
     #[serde(default)]
     shopping_profiles: BTreeMap<String, sre_economy::CommerceNeedProfile>,
+    #[serde(default)]
+    consumption_effects: BTreeMap<ActionId, Vec<ConsumptionEffect>>,
 }
 
 
@@ -91,6 +93,15 @@ pub enum NeedKind { Energy, Hunger, Thirst, Hygiene, Bladder, Social, Fun, Comfo
 pub struct NeedEffect {
     pub need: NeedKind,
     pub delta_milli: i16,
+}
+
+/// A configured consumable transfer. Need effects apply only after this exact
+/// item and quantity have been successfully removed from NPC inventory.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConsumptionEffect {
+    pub item_id: u64,
+    pub quantity: u32,
+    pub need_effects: Vec<NeedEffect>,
 }
 
 /// Explicit policy for promoting a measured need into an autonomous goal.
@@ -136,6 +147,43 @@ impl ActionCatalog {
     }
     pub fn need_effects(&self, action: ActionId) -> &[NeedEffect] {
         self.need_effects.get(&action).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Bind need satisfaction to a specific consumed item. The action must
+    /// already declare an inventory debit for the same item and quantity.
+    pub fn bind_consumption_effects(
+        &mut self,
+        action: ActionId,
+        effects: Vec<ConsumptionEffect>,
+    ) -> Result<(), ActionError> {
+        if !self.definitions.contains_key(&action) {
+            return Err(ActionError::UnknownAction(action));
+        }
+        if effects.is_empty() || self.consumption_effects.contains_key(&action) {
+            return Err(ActionError::InvalidConsumptionEffect);
+        }
+        let mut seen = BTreeSet::new();
+        for effect in &effects {
+            let consumed = self.inventory_effects(action).iter()
+                .filter(|inventory| inventory.item_id == effect.item_id
+                    && inventory.kind == InventoryEffectKind::Consume)
+                .try_fold(0_u32, |total, inventory| total.checked_add(inventory.quantity))
+                .ok_or(ActionError::InvalidConsumptionEffect)?;
+            if effect.item_id == 0 || effect.quantity == 0 || effect.need_effects.is_empty()
+                || !seen.insert(effect.item_id) || consumed < effect.quantity
+                || effect.need_effects.iter().any(|need| need.delta_milli <= 0)
+                || effect.need_effects.iter().map(|need| need.need).collect::<BTreeSet<_>>().len()
+                    != effect.need_effects.len()
+            {
+                return Err(ActionError::InvalidConsumptionEffect);
+            }
+        }
+        self.consumption_effects.insert(action, effects);
+        Ok(())
+    }
+
+    pub fn consumption_effects(&self, action: ActionId) -> &[ConsumptionEffect] {
+        self.consumption_effects.get(&action).map(Vec::as_slice).unwrap_or(&[])
     }
     /// Declares need consequences of a completed physical object interaction.
     /// Effects are applied only after the object ledger confirms completion.
@@ -625,6 +673,16 @@ impl ActionRuntime {
             if !(0..=1_000).contains(&next) { return Err(ActionError::NeedOutOfRange); }
             state.needs.insert(effect.need, next as u16);
         }
+        // This path runs only after the declared inventory debit above succeeded.
+        for consumption in catalog.consumption_effects(active.action_id) {
+            for effect in &consumption.need_effects {
+                let current = state.needs.get(&effect.need).copied()
+                    .ok_or(ActionError::NeedNotInitialized(effect.need))?;
+                let next = i32::from(current) + i32::from(effect.delta_milli);
+                if !(0..=1_000).contains(&next) { return Err(ActionError::NeedOutOfRange); }
+                state.needs.insert(effect.need, next as u16);
+            }
+        }
         state.active = None;
         state.completed_executions.insert(active.execution_id);
         let plan_finished = if let Some(plan) = state.plan.as_mut() {
@@ -671,6 +729,8 @@ pub enum ActionError {
     #[error("inventory item {0} quantity would become negative")] InventoryUnderflow(u64),
     #[error("inventory item {0} quantity overflowed")] InventoryOverflow(u64),
     #[error("need effect is invalid")] InvalidNeedEffect,
+    #[error("consumption effects must match a declared inventory debit and positive need effects")]
+    InvalidConsumptionEffect,
     #[error("action {0:?} already has need effects bound")] DuplicateNeedBinding(ActionId),
     #[error("need level is outside the fixed 0..=1,000 range")] NeedOutOfRange,
     #[error("need {0:?} has no initialized state")] NeedNotInitialized(NeedKind),
