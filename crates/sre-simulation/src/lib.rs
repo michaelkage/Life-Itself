@@ -2565,7 +2565,7 @@ mod tests {
         assert_eq!(runtime.journal().records().len(), 4);
         assert!(matches!(
             &runtime.journal().records()[0].payload,
-            SimulationEvent::EnterpriseSupplyOrder(found) if found.order == order
+            SimulationEvent::EnterpriseSupplyOrder(found) if found == &order
         ));
         assert!(matches!(
             &runtime.journal().records()[1].payload,
@@ -2573,7 +2573,7 @@ mod tests {
         ));
         assert!(matches!(
             &runtime.journal().records()[2].payload,
-            SimulationEvent::EnterpriseProduction(found) if found.receipt == production
+            SimulationEvent::EnterpriseProduction(found) if found == &production
         ));
         assert!(matches!(
             &runtime.journal().records()[3].payload,
