@@ -138,7 +138,8 @@ impl ActionCatalog {
     pub fn bind_need_effects(&mut self, action: ActionId, effects: Vec<NeedEffect>) -> Result<(), ActionError> {
         if !self.definitions.contains_key(&action) { return Err(ActionError::UnknownAction(action)); }
         if effects.is_empty() || effects.iter().any(|effect| effect.delta_milli == 0)
-            || effects.iter().map(|effect| effect.need).collect::<BTreeSet<_>>().len() != effects.len() {
+            || effects.iter().map(|effect| effect.need).collect::<BTreeSet<_>>().len() != effects.len()
+            || self.consumption_effects.contains_key(&action) {
             return Err(ActionError::InvalidNeedEffect);
         }
         if self.need_effects.contains_key(&action) { return Err(ActionError::DuplicateNeedBinding(action)); }
@@ -159,7 +160,8 @@ impl ActionCatalog {
         if !self.definitions.contains_key(&action) {
             return Err(ActionError::UnknownAction(action));
         }
-        if effects.is_empty() || self.consumption_effects.contains_key(&action) {
+        if effects.is_empty() || self.consumption_effects.contains_key(&action)
+            || self.need_effects.contains_key(&action) {
             return Err(ActionError::InvalidConsumptionEffect);
         }
         let mut seen = BTreeSet::new();
