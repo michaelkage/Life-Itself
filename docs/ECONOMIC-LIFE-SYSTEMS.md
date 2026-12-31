@@ -6,7 +6,7 @@ This guide records the current Rust contracts and the remaining integration boun
 
 The economy now owns a serializable `HouseholdRegistry`. A household has one authoritative ledger wallet, explicit members, dependant flags, category budget envelopes, a monotonic budget period and replay-safe spending receipts.
 
-Registering a household maps its members to the same wallet identity for commerce. It does not mint or duplicate balances. `Economy::purchase_for_household` stages the market purchase and category-budget update together: the purchase must use a registered household member, a shopfront that actually lists the good, and an active budget envelope with enough remaining allowance. The ledger, stock decrement and budget receipt commit together. Duplicate transaction IDs cannot charge or consume stock twice.
+Registering a household maps its members to the same wallet identity for commerce and, unless a conflicting employee wallet was already registered, for payroll credits. Attendance-backed wages therefore enter the shared household ledger wallet and become available to household budgets without minting or duplicating balances. `Economy::purchase_for_household` stages the market purchase and category-budget update together: the purchase must use a registered household member, a shopfront that actually lists the good, and an active budget envelope with enough remaining allowance. The ledger, stock decrement and budget receipt commit together. Duplicate transaction IDs cannot charge or consume stock twice.
 
 Budgets are explicit policy, not simulated needs. The host advances a household's budget period deliberately; dependants do not receive independent wallets by default. A missing budget is not unlimited spending.
 
@@ -21,7 +21,7 @@ The economy now owns an `EnterpriseNetwork` containing suppliers, production sit
 - A production event checks recipe enablement, site status, capacity and every required input before consuming inputs and creating outputs. Production event IDs are replay-safe.
 - `shortage_for` exposes the exact shortfall for a site/good pair.
 - Finished stock can be moved from a production site into an explicitly registered shopfront listing through `restock_shopfront_from_site`; the commerce restock receipt prevents duplicate public stock.
-- A production site can be explicitly closed with a tick and reason. Closed sites cannot order/deliver/produce through the operating-only paths.
+- A production site can be explicitly closed with a tick and reason. Closed sites cannot order/deliver/produce through the operating-only paths. SimulationRuntime::execute_business_closure closes the linked employer in the same atomic tick, lays off all active employees, removes their shift assignments, and applies the configured job-loss wellbeing events.
 
 Production runs now calculate operating cost from actual output quantity and the site's configured per-unit cost, then debit the site treasury and credit its designated operating-cost account in the same staged ledger/inventory transaction. A production run requires its own transaction ID and replay identity. Sites are still closed by an explicit, reasoned closure event; automatic insolvency-to-closure policy and linkage to employer workforce viability remain a separate integration.
 
@@ -37,7 +37,7 @@ Actual wages now have a separate attendance-backed path. `WorkforceState::record
 
 ## Autonomous shopping: remaining end-to-end work
 
-The existing commerce quote is read-only and exact-target object reservation is available. Quotes for household members now cap the affordable quantity against the active category budget before selecting a shop; a missing or exhausted category budget yields no purchasable quote, matching settlement policy. The household API also adds shared wallet and budget constraints. The enterprise network can replenish real shop stock. These foundations are deliberately separate so the simulation composition root can stage them atomically.
+The existing commerce quote is read-only and exact-target object reservation is available. Quotes for household members now cap the affordable quantity against the active category budget before selecting a shop; a missing or exhausted category budget yields no purchasable quote, matching settlement policy. The household API also adds shared wallet and budget constraints. The enterprise network can replenish real shop stock. These foundations are deliberately separate so the simulation composition root can stage them atomically. The production-to-shop transfer and production-site/employer closure paths now have explicit atomic, journalled runtime entry points.
 
 The Rust population decision loop now connects configured need goals to explicit shopping profiles. When measured need pressure crosses its configured threshold, it selects the cheapest currently affordable shopfront for an explicitly acceptable good, persists the exact quote against the goal, reserves that exact ServicePoint and approaches it. After the host reports physical arrival, the NPC completes inspection; only then does the same atomic population tick settle the sale, apply household budget limits where registered, deliver inventory, clear the shopping intent and complete the shopping goal. A durable transaction allocator and replay receipts prevent duplicate purchase/delivery. The remaining lifecycle requirement is to configure the separate consumption action for each relevant good:
 
@@ -46,7 +46,7 @@ The Rust population decision loop now connects configured need goals to explicit
 3. The need-driven planner selects and persists one exact shop quote, reserves the exact shop object and approaches it. Physical arrival and inspection remain host-authoritative.
 4. On completed inspection, the whole-tick transaction settles the purchase, decrements shop stock, records the sale and delivers the purchased quantity to NPC inventory. Household members additionally require an available category budget.
 5. The follow observation exposes the selected quote before purchase and the resulting inventory/action/need state after purchase and consumption.
-6. The consumption action alone removes goods and changes need levels. A purchase alone never satisfies a need.
+6. The consumption action alone removes goods and applies its item-specific positive NeedEffects, after the inventory debit succeeds. A purchase alone never satisfies a need. Generic action need effects remain explicit for non-consumption actions.
 
 ## Cross-system invariants
 
