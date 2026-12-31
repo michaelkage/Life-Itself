@@ -85,6 +85,31 @@ pub struct SupplyOrderRequest {
     pub payment_transaction: TransactionId,
 }
 
+/// A supplier's current, externally observed quote. Quotes are inputs to a
+/// deterministic planning decision; they do not reserve stock or move money.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SupplierQuote {
+    pub supplier: SupplierId,
+    pub good: GoodId,
+    pub unit_price_minor: u64,
+    pub lead_time_ticks: u64,
+}
+
+/// Read-only replenishment decision. The caller supplies order and ledger IDs
+/// only when it chooses to execute this plan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SupplyProcurementPlan {
+    pub site: ProductionSiteId,
+    pub supplier: SupplierId,
+    pub good: GoodId,
+    pub units: u64,
+    pub unit_price_minor: u64,
+    pub total_minor: u64,
+    pub lead_time_ticks: u64,
+    pub stock_before_delivery: u64,
+    pub target_stock: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SupplyOrder {
     pub id: SupplyOrderId,
@@ -218,6 +243,65 @@ impl EnterpriseNetwork {
     ) -> Result<u64, EnterpriseError> {
         let site = self.sites.get(&site).ok_or(EnterpriseError::UnknownEntity)?;
         Ok(required_units.saturating_sub(site.inventory.get(&good).copied().unwrap_or(0)))
+    }
+
+    /// Selects the cheapest viable supplier for a target stock level.
+    ///
+    /// Undelivered orders count as already committed replenishment. Quotes are
+    /// filtered by operating status, matching good, live supplier stock,
+    /// settlement currency and the buyer's non-overdraft cash constraint.
+    /// Ties resolve by unit price, lead time, then supplier ID. No state changes.
+    pub fn plan_replenishment(
+        &self,
+        economy: &Economy,
+        site_id: ProductionSiteId,
+        good: GoodId,
+        target_stock: u64,
+        quotes: &[SupplierQuote],
+    ) -> Result<Option<SupplyProcurementPlan>, EnterpriseError> {
+        if target_stock == 0 { return Err(EnterpriseError::InvalidValue); }
+        let site = self.sites.get(&site_id).ok_or(EnterpriseError::UnknownEntity)?;
+        if site.status != BusinessStatus::Operating { return Err(EnterpriseError::NotOperating); }
+        let on_hand = site.inventory.get(&good).copied().unwrap_or(0);
+        let in_transit = self.orders.values()
+            .filter(|order| order.site == site_id && order.good == good && !order.delivered)
+            .try_fold(0_u64, |sum, order| sum.checked_add(order.units)
+                .ok_or(EnterpriseError::ArithmeticOverflow))?;
+        let projected = on_hand.checked_add(in_transit)
+            .ok_or(EnterpriseError::ArithmeticOverflow)?;
+        let deficit = target_stock.saturating_sub(projected);
+        if deficit == 0 { return Ok(None); }
+
+        let buyer = economy.ledger.account(site.treasury_account)
+            .ok_or(EconomyError::UnknownAccount(site.treasury_account))?;
+        let mut candidates = Vec::new();
+        for quote in quotes.iter().filter(|quote| quote.good == good && quote.unit_price_minor > 0) {
+            let Some(supplier) = self.suppliers.get(&quote.supplier) else { continue };
+            if supplier.status != BusinessStatus::Operating { continue; }
+            let stock = supplier.inventory.get(&good).copied().unwrap_or(0);
+            if stock == 0 { continue; }
+            let seller = economy.ledger.account(supplier.settlement_account)
+                .ok_or(EconomyError::UnknownAccount(supplier.settlement_account))?;
+            if seller.currency != buyer.currency { continue; }
+            let affordable = if buyer.allow_overdraft {
+                deficit
+            } else {
+                u64::try_from(buyer.debit_balance.max(0)).unwrap_or(u64::MAX)
+                    / quote.unit_price_minor
+            };
+            let units = deficit.min(stock).min(affordable);
+            if units == 0 { continue; }
+            let total = units.checked_mul(quote.unit_price_minor)
+                .ok_or(EnterpriseError::ArithmeticOverflow)?;
+            candidates.push(SupplyProcurementPlan {
+                site: site_id, supplier: quote.supplier, good, units,
+                unit_price_minor: quote.unit_price_minor, total_minor: total,
+                lead_time_ticks: quote.lead_time_ticks,
+                stock_before_delivery: projected, target_stock,
+            });
+        }
+        candidates.sort_by_key(|plan| (plan.unit_price_minor, plan.lead_time_ticks, plan.supplier));
+        Ok(candidates.into_iter().next())
     }
 
     pub fn close_site(
@@ -554,6 +638,43 @@ mod tests {
         economy.run_production(ProductionRunRequest { event: ProductionEventId(1), recipe: RecipeId(1), batches: 5, transaction: TransactionId(2) }).unwrap();
         assert_eq!(economy.enterprise_network().site(ProductionSiteId(1)).unwrap()
             .inventory.get(&GoodId(2)), Some(&5));
+    }
+
+    #[test]
+    fn replenishment_planning_accounts_for_transit_stock_affordability_and_ties() {
+        let mut economy = economy();
+        economy.register_supplier(Supplier {
+            id: SupplierId(2), name: "Second wholesaler".into(),
+            settlement_account: AccountId(3),
+            inventory: [(GoodId(1), 100)].into_iter().collect(),
+            status: BusinessStatus::Operating,
+        }).unwrap();
+        let quotes = [
+            SupplierQuote { supplier: SupplierId(1), good: GoodId(1), unit_price_minor: 100, lead_time_ticks: 8 },
+            SupplierQuote { supplier: SupplierId(2), good: GoodId(1), unit_price_minor: 100, lead_time_ticks: 3 },
+        ];
+        let plan = economy.enterprise_network().plan_replenishment(
+            &economy, ProductionSiteId(1), GoodId(1), 30, &quotes,
+        ).unwrap().unwrap();
+        assert_eq!(plan.supplier, SupplierId(2));
+        assert_eq!(plan.units, 30);
+        assert_eq!(plan.total_minor, 3_000);
+        assert_eq!(plan.lead_time_ticks, 3);
+
+        economy.order_supplies(SupplyOrderRequest {
+            id: SupplyOrderId(77), supplier: SupplierId(2), site: ProductionSiteId(1),
+            good: GoodId(1), units: 20, unit_price_minor: 100,
+            payment_transaction: TransactionId(77),
+        }).unwrap();
+        let plan = economy.enterprise_network().plan_replenishment(
+            &economy, ProductionSiteId(1), GoodId(1), 30, &quotes,
+        ).unwrap().unwrap();
+        assert_eq!(plan.units, 10, "in-transit stock must not be ordered twice");
+
+        let no_plan = economy.enterprise_network().plan_replenishment(
+            &economy, ProductionSiteId(1), GoodId(1), 30, &quotes,
+        ).unwrap();
+        assert!(no_plan.is_none());
     }
 
     #[test]
