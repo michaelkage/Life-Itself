@@ -245,6 +245,12 @@ impl EnterpriseNetwork {
         on_hand.checked_add(in_transit).ok_or(EnterpriseError::ArithmeticOverflow)
     }
 
+    pub fn register_inventory_reorder_policy(
+        &mut self, policy: InventoryReorderPolicy,
+    ) -> Result<(), EnterpriseError> {
+        self.enterprises.register_reorder_policy(policy)
+    }
+
     pub fn register_supplier(&mut self, supplier: Supplier) -> Result<(), EnterpriseError> {
         if supplier.id.0 == 0 || supplier.name.trim().is_empty()
             || supplier.inventory.values().any(|units| *units == 0)
