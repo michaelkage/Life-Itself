@@ -1247,7 +1247,7 @@ mod tests {
     use sre_core::{EntityId, EventId};
     use sre_economy::{AccountId, ApplyOutcome, CommerceNeedProfile, CurrencyCode, LedgerAccount, Money, TransactionId};
     use sre_world::{PetCompanion, PetMode};
-    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, InventoryEffect, InventoryEffectKind, GoalBook, GoalId, GoalStatus, NeedEffect, NeedGoalBinding, NeedKind, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
+    use sre_population::{ActionCatalog, ActionDefinition, ActionId, ActivityKind, ConsumptionEffect, InventoryEffect, InventoryEffectKind, GoalBook, GoalId, GoalStatus, NeedEffect, NeedGoalBinding, NeedKind, HostNavigationState, HostTravelFeedback, HouseholdId, HouseholdObligation, InteractionCapability, JourneyStatus, LifeStage, LocationId, NpcGoal, NpcRecord, NpcPresence, ObjectAvailability, ObjectOwnership, ObjectInteractionState, WorldObject, WorldObjectId, WorldObjectKind, WorldPosition, ObligationStatus, PopulationTier, PresenceStatus, ResourceId, RouteEdge, RouteEdgeId, RoutineDefinition, RoutineDisruption, RoutineDisruptionKind, SocialInteraction, TrustDirection, TravelJourney, TravelPurpose};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn money(amount: i64) -> Money {
@@ -2000,8 +2000,11 @@ mod tests {
         catalog.bind_inventory_effects(ActionId(505), vec![InventoryEffect {
             item_id: 5, quantity: 2, kind: InventoryEffectKind::Consume,
         }]).unwrap();
-        catalog.bind_need_effects(ActionId(505), vec![NeedEffect {
-            need: NeedKind::Hunger, delta_milli: -400,
+        catalog.bind_consumption_effects(ActionId(505), vec![ConsumptionEffect {
+            item_id: 5, quantity: 2,
+            need_effects: vec![NeedEffect {
+                need: NeedKind::Hunger, delta_milli: -400,
+            }],
         }]).unwrap();
 
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
