@@ -667,6 +667,32 @@ impl SimulationRuntime {
         self.execute_enterprise_supply_order(target_tick, request).map(Some)
     }
 
+    /// Evaluates a registered reorder policy in response to an explicit
+    /// stock/business signal. In-transit stock counts toward the threshold;
+    /// a purchase is made only below the configured floor and is capped at
+    /// the configured target stock.
+    pub fn execute_enterprise_reorder_signal(
+        &mut self,
+        target_tick: SimInstant,
+        site: ProductionSiteId,
+        good: GoodId,
+        quotes: &[SupplierQuote],
+        order_id: SupplyOrderId,
+        payment_transaction: TransactionId,
+    ) -> Result<Option<(TickCommit, EnterpriseSupplyOrderEvent)>, AtomicTickError<CommerceTickError>> {
+        let network = self.runtime.state().economy.enterprise_network();
+        let policy = network.reorder_policy(site, good).copied()
+            .ok_or(AtomicTickError::Stage(CommerceTickError::Enterprise(EnterpriseError::InvalidValue)))?;
+        if !policy.enabled || network.projected_stock(site, good)
+            .map_err(|error| AtomicTickError::Stage(CommerceTickError::Enterprise(error)))?
+            >= policy.reorder_below {
+            return Ok(None);
+        }
+        self.execute_enterprise_replenishment(
+            target_tick, site, good, policy.target_stock, quotes, order_id, payment_transaction,
+        )
+    }
+
     /// Records physical receipt of reserved supplier stock at a production site.
     pub fn execute_enterprise_supply_delivery(
         &mut self,
