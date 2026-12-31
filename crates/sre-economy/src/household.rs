@@ -336,6 +336,16 @@ mod tests {
         economy.register_household(household).unwrap();
         assert_eq!(economy.commerce.customer_account(10), Some(AccountId(20)));
         assert_eq!(economy.commerce.customer_account(11), Some(AccountId(20)));
+        assert_eq!(economy.payroll.employee_wallet(10), Some(AccountId(20)));
+        assert_eq!(economy.payroll.employee_wallet(11), Some(AccountId(20)));
+        economy.register_employer_account(77, AccountId(21)).unwrap();
+        let wage = economy.settle_attendance_wage(crate::WageSettlementRequest {
+            attendance_event_id: 700, transaction: TransactionId(92),
+            person: 10, employer: 77, worked_minutes: 60,
+            hourly_wage_minor: 1_500, period: 1,
+        }).unwrap();
+        assert_eq!(wage.amount_minor, 1_500);
+        assert_eq!(economy.ledger.account(AccountId(20)).unwrap().debit_balance, 51_500);
         economy.commerce.register_listing(CommerceListing {
             id: crate::GoodId(5), seller: 99, seller_account: AccountId(21),
             name: "Rice".into(), currency: CurrencyCode::new("NGN").unwrap(),
