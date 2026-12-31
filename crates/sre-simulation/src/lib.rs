@@ -1129,6 +1129,89 @@ pub enum SimulationRestoreError {
 /// The caller still owns stable source IDs and per-source sequence allocation.
 pub fn event_order(tick: SimInstant, phase: u16, source: sre_core::EntityId, sequence: u32) -> EventOrder {
     EventOrder { tick, phase, source, sequence }
+
+    #[test]
+    fn production_restock_moves_site_inventory_into_shop_inside_one_journalled_tick() {
+        let mut state = funded_state();
+        state.economy.register_production_site(sre_economy::ProductionSite {
+            id: ProductionSiteId(20), name: "Bakery".into(),
+            treasury_account: AccountId(2), operating_cost_account: AccountId(1),
+            inventory: [(GoodId(4), 5)].into_iter().collect(),
+            status: sre_economy::BusinessStatus::Operating,
+            capacity_per_batch: 10, operating_cost_per_unit_minor: 0,
+        }).unwrap();
+        state.economy.commerce.register_listing(sre_economy::CommerceListing {
+            id: GoodId(4), seller: 20, seller_account: AccountId(1),
+            name: "Bread".into(), currency: CurrencyCode::new("USD").unwrap(),
+            base_unit_price_minor: 250, available_units: 0,
+            max_elasticity_bps: 0, fulfilled_demand_units: 0,
+        }).unwrap();
+        state.economy.register_shopfront(sre_economy::CommerceShopfront {
+            id: 30, world_object_id: 300, location_id: 30,
+            listings: [GoodId(4)].into_iter().collect(),
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (commit, event) = runtime.execute_enterprise_shop_restock(
+            SimInstant::from_ticks(1), TransactionId(901),
+            ProductionSiteId(20), 30, GoodId(4), 3,
+        ).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert_eq!(event.receipt.units, 3);
+        assert_eq!(runtime.state().economy.enterprise_network().site(ProductionSiteId(20))
+            .unwrap().inventory.get(&GoodId(4)), Some(&2));
+        assert_eq!(runtime.state().economy.commerce.listing(GoodId(4))
+            .unwrap().available_units, 3);
+        assert!(matches!(
+            &runtime.journal().records()[0].payload,
+            SimulationEvent::EnterpriseShopRestock(found) if found == &event
+        ));
+    }
+
+    #[test]
+    fn production_business_closure_lays_off_employees_and_records_wellbeing_atomically() {
+        let mut state = funded_state();
+        state.economy.register_production_site(sre_economy::ProductionSite {
+            id: ProductionSiteId(40), name: "Closed factory".into(),
+            treasury_account: AccountId(1), operating_cost_account: AccountId(2),
+            inventory: BTreeMap::new(), status: sre_economy::BusinessStatus::Operating,
+            capacity_per_batch: 1, operating_cost_per_unit_minor: 0,
+        }).unwrap();
+        let role = sre_institutions::RoleId(41);
+        let employer = sre_institutions::EmployerId(40);
+        state.institutions.workforce.register_employer(sre_institutions::Employer {
+            id: employer, name: "Closed factory".into(),
+            status: sre_institutions::EmployerStatus::Operating,
+            roles: [(role, sre_institutions::JobRole {
+                id: role, title: "Operator".into(), department: "Production".into(),
+                funded_positions: 1, active_positions: 0, hourly_wage_minor: 1_000,
+                standard_weekly_minutes: 2_400,
+            })].into_iter().collect(),
+            cash_reserve_minor: 0, revenue_per_period_minor: 0,
+            operating_cost_per_period_minor: 0, last_settled_period: 0,
+            last_period_events: Vec::new(),
+        }).unwrap();
+        state.institutions.workforce.hire(
+            employer, sre_institutions::PersonId(42), role, 0, 2_400,
+        ).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (commit, event) = runtime.execute_business_closure(
+            SimInstant::from_ticks(1), ProductionSiteId(40), employer,
+            "permanent insolvency", InstitutionEventId(500),
+        ).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert_eq!(runtime.state().economy.enterprise_network().site(ProductionSiteId(40))
+            .unwrap().status, sre_economy::BusinessStatus::Closed);
+        assert_eq!(runtime.state().institutions.workforce.employee(
+            sre_institutions::PersonId(42),
+        ).unwrap().status, sre_institutions::EmploymentStatus::LaidOff);
+        assert_eq!(event.workforce_events.len(), 2);
+        assert_eq!(event.wellbeing_events.len(), 1);
+        assert!(matches!(
+            &runtime.journal().records()[0].payload,
+            SimulationEvent::BusinessClosure(found) if found == &event
+        ));
+    }
+
 }
 
 #[cfg(test)]
