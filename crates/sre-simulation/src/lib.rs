@@ -2694,6 +2694,62 @@ mod tests {
     }
 
     #[test]
+    fn insolvent_period_atomically_closes_site_and_terminates_remaining_employment() {
+        let mut state = funded_state();
+        state.economy.register_production_site(sre_economy::ProductionSite {
+            id: ProductionSiteId(50), name: "Insolvent factory".into(),
+            treasury_account: AccountId(1), operating_cost_account: AccountId(2),
+            inventory: BTreeMap::new(), status: sre_economy::BusinessStatus::Operating,
+            capacity_per_batch: 1, operating_cost_per_unit_minor: 0,
+        }).unwrap();
+        let role = sre_institutions::RoleId(51);
+        let employer = sre_institutions::EmployerId(50);
+        state.institutions.workforce.register_employer(sre_institutions::Employer {
+            id: employer, name: "Insolvent factory".into(),
+            status: sre_institutions::EmployerStatus::Operating,
+            roles: [(role, sre_institutions::JobRole {
+                id: role, title: "Operator".into(), department: "Production".into(),
+                funded_positions: 2, active_positions: 0, hourly_wage_minor: 1_000,
+                standard_weekly_minutes: 2_400,
+            })].into_iter().collect(),
+            cash_reserve_minor: 0, revenue_per_period_minor: 0,
+            operating_cost_per_period_minor: 1_000_000, last_settled_period: 0,
+            last_period_events: Vec::new(),
+        }).unwrap();
+        for person in [PersonId(52), PersonId(53)] {
+            state.institutions.workforce.hire(employer, person, role, 0, 2_400).unwrap();
+        }
+        state.economy.register_employer_account(employer.0, AccountId(1)).unwrap();
+        state.bind_business_employer(ProductionSiteId(50), employer).unwrap();
+
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (commit, event) = runtime.execute_business_financial_settlement(
+            SimInstant::from_ticks(1), ProductionSiteId(50), employer,
+            1, 700, InstitutionEventId(800),
+        ).unwrap();
+        assert_eq!(commit.appended_events, 1);
+        assert!(event.closure.is_some());
+        assert!(event.workforce_events.iter().any(|item| matches!(item,
+            WorkforceEvent::PeriodSettled { insolvent: true, .. })));
+        assert!(event.workforce_events.iter().any(|item| matches!(item,
+            WorkforceEvent::EmployerClosed { employer: found, .. } if *found == employer
+        )));
+        assert_eq!(runtime.state().economy.enterprise_network().site(ProductionSiteId(50))
+            .unwrap().status, sre_economy::BusinessStatus::Closed);
+        assert_eq!(runtime.state().institutions.workforce.employer(employer).unwrap().status,
+            EmployerStatus::Closed);
+        for person in [PersonId(52), PersonId(53)] {
+            assert_eq!(runtime.state().institutions.workforce.employee(person).unwrap().status,
+                sre_institutions::EmploymentStatus::LaidOff);
+        }
+        assert_eq!(event.wellbeing_events.len(), 2);
+        assert!(matches!(
+            &runtime.journal().records()[0].payload,
+            SimulationEvent::BusinessFinancialSettlement(found) if found == &event
+        ));
+    }
+
+    #[test]
     fn production_business_closure_lays_off_employees_and_records_wellbeing_atomically() {
         let mut state = funded_state();
         state.economy.register_production_site(sre_economy::ProductionSite {
