@@ -607,7 +607,7 @@ impl SimulationRuntime {
         &mut self,
         target_tick: SimInstant,
         request: SupplyOrderRequest,
-    ) -> Result<(TickCommit, SupplyOrder), AtomicTickError<CommerceTickError>> {
+    ) -> Result<(TickCommit, EnterpriseSupplyOrderEvent), AtomicTickError<CommerceTickError>> {
         if request.id.0 == 0 || request.id.0 >= (1_u64 << 55) {
             return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
         }
@@ -659,7 +659,7 @@ impl SimulationRuntime {
         &mut self,
         target_tick: SimInstant,
         request: ProductionRunRequest,
-    ) -> Result<(TickCommit, ProductionReceipt), AtomicTickError<CommerceTickError>> {
+    ) -> Result<(TickCommit, EnterpriseProductionEvent), AtomicTickError<CommerceTickError>> {
         if request.event.0 == 0 || request.event.0 >= (1_u64 << 55) {
             return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
         }
@@ -2529,7 +2529,7 @@ mod tests {
             },
         ).unwrap();
         assert_eq!(order_tick.appended_events, 1);
-        assert!(!order.delivered);
+        assert!(!order.order.delivered);
         assert_eq!(runtime.state().economy.enterprise_network().supplier(
             sre_economy::SupplierId(10),
         ).unwrap().inventory.get(&GoodId(3)), Some(&10));
@@ -2548,8 +2548,8 @@ mod tests {
                 transaction: TransactionId(902),
             },
         ).unwrap();
-        assert_eq!(production.consumed.get(&GoodId(3)), Some(&10));
-        assert_eq!(production.produced.get(&GoodId(4)), Some(&5));
+        assert_eq!(production.receipt.consumed.get(&GoodId(3)), Some(&10));
+        assert_eq!(production.receipt.produced.get(&GoodId(4)), Some(&5));
 
         let (restock_tick, restock) = runtime.execute_enterprise_shop_restock(
             SimInstant::from_ticks(4), TransactionId(903),
