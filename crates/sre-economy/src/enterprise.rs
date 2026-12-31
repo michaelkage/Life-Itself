@@ -283,11 +283,15 @@ impl EnterpriseNetwork {
             let seller = economy.ledger.account(supplier.settlement_account)
                 .ok_or(EconomyError::UnknownAccount(supplier.settlement_account))?;
             if seller.currency != buyer.currency { continue; }
+            let ledger_limit = u64::try_from(i64::MAX)
+                .unwrap_or(u64::MAX) / quote.unit_price_minor;
             let affordable = if buyer.allow_overdraft {
-                deficit
+                ledger_limit
             } else {
-                u64::try_from(buyer.debit_balance.max(0)).unwrap_or(u64::MAX)
-                    / quote.unit_price_minor
+                ledger_limit.min(
+                    u64::try_from(buyer.debit_balance.max(0)).unwrap_or(u64::MAX)
+                        / quote.unit_price_minor,
+                )
             };
             let units = deficit.min(stock).min(affordable);
             if units == 0 { continue; }
