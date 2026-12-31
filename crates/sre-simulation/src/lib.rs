@@ -988,7 +988,6 @@ impl SimulationRuntime {
                 if let Some(catalog) = options.action_catalog {
                     let action_state = state.population.actions.state(*owner);
                     let needs = action_state.map(|action| action.needs.clone()).unwrap_or_default();
-                    let inventory = action_state.map(|action| action.inventory.clone()).unwrap_or_default();
                     for (category, binding) in catalog.need_goal_bindings() {
                         let Some(level) = needs.get(&binding.need).copied() else { continue; };
                         // Keep the need goal active even when stock is already
@@ -1116,7 +1115,8 @@ impl SimulationRuntime {
                                 }
                             }
                         }
-                    }                    goal_choices.push((*owner, choice));
+                    }
+                    goal_choices.push((*owner, choice));
                 }
             }
             let action_events = if let Some(catalog) = options.action_catalog {
