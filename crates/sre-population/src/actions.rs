@@ -88,7 +88,7 @@ pub struct InventoryEffect {
 pub enum NeedKind { Energy, Hunger, Thirst, Hygiene, Bladder, Social, Fun, Comfort }
 
 /// A catalog-declared change to one need, applied only when its action completes.
-/// Positive values satisfy the need; negative values increase need pressure.
+/// Need values are pressure: negative deltas relieve pressure, positive deltas increase it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NeedEffect {
     pub need: NeedKind,
@@ -171,7 +171,7 @@ impl ActionCatalog {
                 .ok_or(ActionError::InvalidConsumptionEffect)?;
             if effect.item_id == 0 || effect.quantity == 0 || effect.need_effects.is_empty()
                 || !seen.insert(effect.item_id) || consumed < effect.quantity
-                || effect.need_effects.iter().any(|need| need.delta_milli <= 0)
+                || effect.need_effects.iter().any(|need| need.delta_milli >= 0)
                 || effect.need_effects.iter().map(|need| need.need).collect::<BTreeSet<_>>().len()
                     != effect.need_effects.len()
             {
@@ -729,7 +729,7 @@ pub enum ActionError {
     #[error("inventory item {0} quantity would become negative")] InventoryUnderflow(u64),
     #[error("inventory item {0} quantity overflowed")] InventoryOverflow(u64),
     #[error("need effect is invalid")] InvalidNeedEffect,
-    #[error("consumption effects must match a declared inventory debit and positive need effects")]
+    #[error("consumption effects must match a declared inventory debit and negative pressure deltas")]
     InvalidConsumptionEffect,
     #[error("action {0:?} already has need effects bound")] DuplicateNeedBinding(ActionId),
     #[error("need level is outside the fixed 0..=1,000 range")] NeedOutOfRange,
@@ -936,14 +936,14 @@ mod tests {
         }]).unwrap();
         catalog.bind_consumption_effects(ActionId(77), vec![ConsumptionEffect {
             item_id: 400, quantity: 1,
-            need_effects: vec![NeedEffect { need: NeedKind::Hunger, delta_milli: 500 }],
+            need_effects: vec![NeedEffect { need: NeedKind::Hunger, delta_milli: -500 }],
         }]).unwrap();
 
         let owner = NpcId(77);
         let mut runtime = ActionRuntime::default();
         runtime.set_initial_state(owner, BTreeSet::from(["meal_available".into()]), BTreeMap::new()).unwrap();
         runtime.set_inventory(owner, BTreeMap::from([(400, 1)])).unwrap();
-        runtime.set_initial_needs(owner, BTreeMap::from([(NeedKind::Hunger, 200)])).unwrap();
+        runtime.set_initial_needs(owner, BTreeMap::from([(NeedKind::Hunger, 700)])).unwrap();
         let mut goals = GoalBook::default();
         goals.add(NpcGoal {
             id: GoalId(77), owner, category: "eat".into(), priority_milli: 100,
@@ -958,7 +958,7 @@ mod tests {
         runtime.advance(owner, SimInstant::from_ticks(2), &catalog, &mut activities, &mut goals).unwrap();
         let state = runtime.state(owner).unwrap();
         assert_eq!(state.inventory.get(&400), None);
-        assert_eq!(state.needs.get(&NeedKind::Hunger), Some(&700));
+        assert_eq!(state.needs.get(&NeedKind::Hunger), Some(&200));
         assert!(state.facts.contains("meal_consumed"));
     }
 
