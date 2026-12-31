@@ -11,7 +11,7 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, BusinessClosure, CommerceError, Economy, EnterpriseError, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, ProductionSiteId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan, TransactionId, WageReceipt, WageSettlementRequest};
+use sre_economy::{ApplyOutcome, BusinessClosure, CommerceError, DeliveryId, Economy, EnterpriseError, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, ProductionReceipt, ProductionRunRequest, ProductionSiteId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId, SupplyOrderRequest, TransactionId, WageReceipt, WageSettlementRequest};
 use sre_world::{WorldEvent, WorldState};
 use sre_institutions::{AttendanceRecord, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WellbeingEvent, WorkforceEvent};
 use thiserror::Error;
@@ -55,6 +55,9 @@ pub enum SimulationEvent {
     CommerceRestock(CommerceRestockEvent),
     CommerceInventoryDelivery(CommerceInventoryDeliveryEvent),
     PayrollSettlement(PayrollSettlementEvent),
+    EnterpriseSupplyOrder(SupplyOrder),
+    EnterpriseSupplyDelivery(SupplyDeliveryReceipt),
+    EnterpriseProduction(ProductionReceipt),
     EnterpriseShopRestock(EnterpriseShopRestockEvent),
     BusinessClosure(BusinessClosureEvent),
 }
@@ -553,6 +556,79 @@ impl SimulationRuntime {
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed_restock.expect("successful restock tick must publish its event")))
+    }
+
+    /// Pays a supplier and reserves actual supplier inventory in one journalled tick.
+    pub fn execute_enterprise_supply_order(
+        &mut self,
+        target_tick: SimInstant,
+        request: SupplyOrderRequest,
+    ) -> Result<(TickCommit, SupplyOrder), AtomicTickError<CommerceTickError>> {
+        if request.id.0 == 0 || request.id.0 >= (1_u64 << 55) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let order = state.economy.order_supplies(request)
+                .map_err(CommerceTickError::Enterprise)?;
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 57) | request.id.0),
+                order: event_order(target_tick, 16, sre_core::EntityId::new(request.id.0), 0),
+                payload: SimulationEvent::EnterpriseSupplyOrder(order.clone()),
+            });
+            committed = Some(order);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful supply order must publish its event")))
+    }
+
+    /// Records physical receipt of reserved supplier stock at a production site.
+    pub fn execute_enterprise_supply_delivery(
+        &mut self,
+        target_tick: SimInstant,
+        delivery: DeliveryId,
+        order: SupplyOrderId,
+    ) -> Result<(TickCommit, SupplyDeliveryReceipt), AtomicTickError<CommerceTickError>> {
+        if delivery.0 == 0 || delivery.0 >= (1_u64 << 55) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let receipt = state.economy.deliver_supplies(delivery, order)
+                .map_err(CommerceTickError::Enterprise)?;
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 56) | delivery.0),
+                order: event_order(target_tick, 17, sre_core::EntityId::new(delivery.0), 0),
+                payload: SimulationEvent::EnterpriseSupplyDelivery(receipt.clone()),
+            });
+            committed = Some(receipt);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful supply delivery must publish its event")))
+    }
+
+    /// Executes a configured production recipe against delivered site inventory.
+    pub fn execute_enterprise_production(
+        &mut self,
+        target_tick: SimInstant,
+        request: ProductionRunRequest,
+    ) -> Result<(TickCommit, ProductionReceipt), AtomicTickError<CommerceTickError>> {
+        if request.event.0 == 0 || request.event.0 >= (1_u64 << 55) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let receipt = state.economy.run_production(request)
+                .map_err(CommerceTickError::Enterprise)?;
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 55) | request.event.0),
+                order: event_order(target_tick, 18, sre_core::EntityId::new(request.event.0), 0),
+                payload: SimulationEvent::EnterpriseProduction(receipt.clone()),
+            });
+            committed = Some(receipt);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful production must publish its event")))
     }
 
     /// Transfers produced stock into a registered physical shop and journals
