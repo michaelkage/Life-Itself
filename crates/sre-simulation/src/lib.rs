@@ -13,7 +13,7 @@ use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
 use sre_economy::{ApplyOutcome, BusinessClosure, CommerceError, DeliveryId, Economy, EnterpriseError, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, ProductionReceipt, ProductionRunRequest, ProductionSiteId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId, SupplyOrderRequest, TransactionId, WageReceipt, WageSettlementRequest};
 use sre_world::{WorldEvent, WorldState};
-use sre_institutions::{AttendanceRecord, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WellbeingEvent, WorkforceEvent};
+use sre_institutions::{AttendanceRecord, EmployerId, EmployerStatus, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WellbeingEvent, WorkforceEvent};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
 use sre_population::{ActionCatalog, ActionEvent, ActivityPurpose, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, PresenceStatus, InteractionCapability, WorldObjectId, WorldObjectKind, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
@@ -26,6 +26,8 @@ pub struct SimulationState {
     pub world: WorldState,
     #[serde(default)]
     pub institutions: InstitutionState,
+    #[serde(default)]
+    business_employers: BTreeMap<ProductionSiteId, EmployerId>,
     pub population: PopulationState,
 }
 
@@ -37,12 +39,42 @@ impl SimulationState {
             economy: Economy::default(),
             world: WorldState::default(),
             institutions: InstitutionState::default(),
+            business_employers: BTreeMap::new(),
             population: PopulationState::default(),
         }
     }
 
     pub fn config(&self) -> &GameplayConfig { &self.config }
     pub const fn config_revision(&self) -> u64 { self.config_revision }
+
+    /// Links one production site to its employing institution. The mapping is
+    /// explicit, persisted and one-to-one so a site closure cannot accidentally
+    /// terminate an unrelated employer.
+    pub fn bind_business_employer(
+        &mut self,
+        site: ProductionSiteId,
+        employer: EmployerId,
+    ) -> Result<(), CommerceTickError> {
+        let production = self.economy.enterprise_network().site(site)
+            .ok_or(CommerceTickError::BusinessEmployerBindingInvalid)?;
+        let employer_record = self.institutions.workforce.employer(employer)
+            .ok_or(CommerceTickError::BusinessEmployerBindingInvalid)?;
+        if production.status != sre_economy::BusinessStatus::Operating
+            || employer_record.status != EmployerStatus::Operating
+            || self.business_employers.get(&site).is_some_and(|existing| *existing != employer)
+            || self.business_employers.iter().any(|(other_site, existing)| {
+                *other_site != site && *existing == employer
+            })
+        {
+            return Err(CommerceTickError::BusinessEmployerBindingInvalid);
+        }
+        self.business_employers.insert(site, employer);
+        Ok(())
+    }
+
+    pub fn employer_for_business(&self, site: ProductionSiteId) -> Option<EmployerId> {
+        self.business_employers.get(&site).copied()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -681,6 +713,9 @@ impl SimulationRuntime {
             || first_wellbeing_event_id.0 == 0 {
             return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
         }
+        if self.runtime.state().employer_for_business(site) != Some(employer) {
+            return Err(AtomicTickError::Stage(CommerceTickError::BusinessEmployerBindingInvalid));
+        }
         let mut committed = None;
         let commit = self.execute_tick(target_tick, |state, events| {
             let closure = state.economy.close_production_site(site, target_tick.ticks(), reason)
@@ -1211,6 +1246,8 @@ pub enum CommerceTickError {
     Institution(#[from] InstitutionError),
     #[error(transparent)]
     Payroll(#[from] sre_economy::PayrollError),
+    #[error("production site and employer must have one explicit, unique binding")]
+    BusinessEmployerBindingInvalid,
     #[error("purchased quantity exceeds the NPC inventory quantity range")]
     InventoryDeliveryQuantityOverflow,
     #[error("purchased goods could not be committed to NPC inventory")]
@@ -2547,6 +2584,7 @@ mod tests {
         state.institutions.workforce.hire(
             employer, sre_institutions::PersonId(42), role, 0, 2_400,
         ).unwrap();
+        state.bind_business_employer(ProductionSiteId(40), employer).unwrap();
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
         let (commit, event) = runtime.execute_business_closure(
             SimInstant::from_ticks(1), ProductionSiteId(40), employer,
