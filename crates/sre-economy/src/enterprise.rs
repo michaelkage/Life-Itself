@@ -671,10 +671,15 @@ mod tests {
         ).unwrap().unwrap();
         assert_eq!(plan.units, 10, "in-transit stock must not be ordered twice");
 
+        economy.order_supplies(SupplyOrderRequest {
+            id: SupplyOrderId(78), supplier: plan.supplier, site: plan.site,
+            good: plan.good, units: plan.units, unit_price_minor: plan.unit_price_minor,
+            payment_transaction: TransactionId(78),
+        }).unwrap();
         let no_plan = economy.enterprise_network().plan_replenishment(
             &economy, ProductionSiteId(1), GoodId(1), 30, &quotes,
         ).unwrap();
-        assert!(no_plan.is_none());
+        assert!(no_plan.is_none(), "fully covered target must not trigger another order");
     }
 
     #[test]
