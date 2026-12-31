@@ -727,6 +727,28 @@ mod tests {
     }
 
     #[test]
+    fn reorder_policy_requires_a_valid_floor_and_target_and_counts_transit_stock() {
+        let mut economy = economy();
+        let policy = InventoryReorderPolicy {
+            site: ProductionSiteId(1), good: GoodId(1),
+            reorder_below: 15, target_stock: 40, enabled: true,
+        };
+        assert!(economy.register_inventory_reorder_policy(policy).is_ok());
+        assert_eq!(economy.enterprise_network().reorder_policy(
+            ProductionSiteId(1), GoodId(1),
+        ), Some(&policy));
+        assert_eq!(economy.enterprise_network().projected_stock(
+            ProductionSiteId(1), GoodId(1),
+        ).unwrap(), 0);
+        assert!(matches!(
+            economy.register_inventory_reorder_policy(InventoryReorderPolicy {
+                reorder_below: 40, target_stock: 40, ..policy
+            }),
+            Err(EnterpriseError::InvalidValue)
+        ));
+    }
+
+    #[test]
     fn shortages_and_closed_sites_block_production() {
         let mut economy = economy();
         assert_eq!(economy.enterprise_network().shortage_for(
