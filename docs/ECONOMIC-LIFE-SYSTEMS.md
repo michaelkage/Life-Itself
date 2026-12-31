@@ -16,9 +16,9 @@ The economy now owns an `EnterpriseNetwork` containing suppliers, production sit
 
 - Suppliers hold explicit quantities by `GoodId` and a settlement account.
 - Production sites have a treasury account, inventory, operating status and a per-batch capacity.
-- A supply order checks supplier and site status, verifies available stock, settles payment through the shared double-entry ledger, and reserves supplier stock. It does not deliver stock automatically.
-- A separate delivery event transfers reserved stock to the site. Delivery IDs are replay-safe.
-- A production event checks recipe enablement, site status, capacity and every required input before consuming inputs and creating outputs. Production event IDs are replay-safe.
+- A supply order checks supplier and site status, verifies available stock, settles payment through the shared double-entry ledger, and reserves supplier stock. It does not deliver stock automatically. SimulationRuntime::execute_enterprise_supply_order journals the paid reservation.
+- A separate delivery event transfers reserved stock to the site. Delivery IDs are replay-safe. SimulationRuntime::execute_enterprise_supply_delivery journals the physical receipt.
+- A production event checks recipe enablement, site status, capacity and every required input before consuming inputs and creating outputs. Production event IDs are replay-safe. SimulationRuntime::execute_enterprise_production journals the input/output transformation and operating-cost transaction.
 - `shortage_for` exposes the exact shortfall for a site/good pair.
 - Finished stock can be moved from a production site into an explicitly registered shopfront listing through `restock_shopfront_from_site`; the commerce restock receipt prevents duplicate public stock.
 - A production site can be explicitly closed with a tick and reason. Closed sites cannot order/deliver/produce through the operating-only paths. SimulationRuntime::execute_business_closure closes the linked employer in the same atomic tick, lays off all active employees, removes their shift assignments, and applies the configured job-loss wellbeing events.
