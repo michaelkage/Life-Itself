@@ -988,11 +988,20 @@ impl SimulationRuntime {
                 if let Some(catalog) = options.action_catalog {
                     let action_state = state.population.actions.state(*owner);
                     let needs = action_state.map(|action| action.needs.clone()).unwrap_or_default();
+                    let inventory = action_state.map(|action| action.inventory.clone()).unwrap_or_default();
                     for (category, binding) in catalog.need_goal_bindings() {
                         let Some(level) = needs.get(&binding.need).copied() else { continue; };
-                        // Keep the need goal active even when stock is already
-                        // held: the same goal must now drive the configured
-                        // consumption action instead of disappearing forever.
+                        // Do not create another shopping goal while the NPC
+                        // already holds the configured quantity. A separately
+                        // configured consumption goal can now use that inventory.
+                        if catalog.shopping_profile(category).is_some_and(|profile| {
+                            profile.acceptable_goods.iter().any(|good| {
+                                u64::from(inventory.get(&good.0).copied().unwrap_or(0))
+                                    >= profile.desired_units
+                            })
+                        }) {
+                            continue;
+                        }
                         if level < binding.threshold_milli { continue; }
                         let Some(npc) = state.population.npcs.get_mut(owner) else { continue; };
                         let already_active = npc.goals.iter().any(|goal| {
