@@ -919,4 +919,66 @@ mod tests {
         assert!(!runtime.state(NpcId(1)).unwrap().facts.contains("meal_ready"));
         assert!(runtime.state(NpcId(1)).unwrap().plan.is_none());
     }
+
+    #[test]
+    fn configured_consumption_satisfies_needs_only_after_exact_inventory_debit() {
+        let mut catalog = ActionCatalog::default();
+        catalog.register(ActionDefinition {
+            id: ActionId(77), name: "eat stored meal".into(),
+            activity: ActivityKind::Custom, duration_ticks: 1,
+            preconditions: BTreeSet::from(["meal_available".into()]),
+            add_effects: BTreeSet::from(["meal_consumed".into()]),
+            remove_effects: BTreeSet::new(), resource_costs: BTreeMap::new(),
+            goal_progress_milli: 1_000,
+        }).unwrap();
+        catalog.bind_inventory_effects(ActionId(77), vec![InventoryEffect {
+            item_id: 400, quantity: 1, kind: InventoryEffectKind::Consume,
+        }]).unwrap();
+        catalog.bind_consumption_effects(ActionId(77), vec![ConsumptionEffect {
+            item_id: 400, quantity: 1,
+            need_effects: vec![NeedEffect { need: NeedKind::Hunger, delta_milli: 500 }],
+        }]).unwrap();
+
+        let owner = NpcId(77);
+        let mut runtime = ActionRuntime::default();
+        runtime.set_initial_state(owner, BTreeSet::from(["meal_available".into()]), BTreeMap::new()).unwrap();
+        runtime.set_inventory(owner, BTreeMap::from([(400, 1)])).unwrap();
+        runtime.set_initial_needs(owner, BTreeMap::from([(NeedKind::Hunger, 200)])).unwrap();
+        let mut goals = GoalBook::default();
+        goals.add(NpcGoal {
+            id: GoalId(77), owner, category: "eat".into(), priority_milli: 100,
+            created_tick: SimInstant::ZERO, review_tick: SimInstant::ZERO,
+            deadline_tick: None, progress_milli: 0, confidence_milli: 1_000,
+            dependencies: Vec::new(), related_entities: Vec::new(), status: GoalStatus::Active,
+        }).unwrap();
+        runtime.plan(owner, GoalId(77), &BTreeSet::from(["meal_consumed".into()]),
+            SimInstant::ZERO, &catalog, 8).unwrap();
+        let mut activities = NpcActivityLedger::default();
+        runtime.start_next(owner, SimInstant::from_ticks(1), &catalog, &mut activities).unwrap();
+        runtime.advance(owner, SimInstant::from_ticks(2), &catalog, &mut activities, &mut goals).unwrap();
+        let state = runtime.state(owner).unwrap();
+        assert_eq!(state.inventory.get(&400), None);
+        assert_eq!(state.needs.get(&NeedKind::Hunger), Some(&700));
+        assert!(state.facts.contains("meal_consumed"));
+    }
+
+    #[test]
+    fn consumption_binding_rejects_need_effect_without_matching_inventory_debit() {
+        let mut catalog = ActionCatalog::default();
+        catalog.register(ActionDefinition {
+            id: ActionId(78), name: "pretend to eat".into(),
+            activity: ActivityKind::Custom, duration_ticks: 1,
+            preconditions: BTreeSet::new(), add_effects: BTreeSet::new(),
+            remove_effects: BTreeSet::new(), resource_costs: BTreeMap::new(),
+            goal_progress_milli: 0,
+        }).unwrap();
+        assert_eq!(
+            catalog.bind_consumption_effects(ActionId(78), vec![ConsumptionEffect {
+                item_id: 400, quantity: 1,
+                need_effects: vec![NeedEffect { need: NeedKind::Hunger, delta_milli: 500 }],
+            }]),
+            Err(ActionError::InvalidConsumptionEffect),
+        );
+    }
+
 }
