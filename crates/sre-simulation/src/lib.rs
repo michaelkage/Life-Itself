@@ -2508,7 +2508,7 @@ mod tests {
             enabled: true,
         }).unwrap();
         state.economy.commerce.register_listing(sre_economy::CommerceListing {
-            id: GoodId(4), seller: 20, seller_account: AccountId(1),
+            id: GoodId(4), seller: 20, seller_account: AccountId(2),
             name: "Bread".into(), currency: CurrencyCode::new("USD").unwrap(),
             base_unit_price_minor: 250, available_units: 0,
             max_elasticity_bps: 0, fulfilled_demand_units: 0,
