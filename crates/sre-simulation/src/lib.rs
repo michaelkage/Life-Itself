@@ -2579,6 +2579,20 @@ mod tests {
             &runtime.journal().records()[3].payload,
             SimulationEvent::EnterpriseShopRestock(found) if found.receipt == restock.receipt
         ));
+
+        // Shop sales credit the same production treasury that paid suppliers
+        // and is later used as the linked employer's payroll account.
+        let (sale_tick, sale) = runtime.execute_commerce_purchase(
+            SimInstant::from_ticks(5),
+            PurchaseRequest {
+                transaction: TransactionId(904), buyer: 99,
+                buyer_account: AccountId(1), listing: GoodId(4), units: 2,
+            },
+        ).unwrap();
+        assert_eq!(sale_tick.appended_events, 1);
+        assert_eq!(sale.receipt.total_minor, 500);
+        assert_eq!(runtime.state().economy.ledger.account(AccountId(2))
+            .unwrap().debit_balance, -500);
     }
 
     #[test]
