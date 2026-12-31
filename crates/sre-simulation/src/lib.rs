@@ -93,6 +93,7 @@ pub enum SimulationEvent {
     EnterpriseProduction(EnterpriseProductionEvent),
     EnterpriseShopRestock(EnterpriseShopRestockEvent),
     BusinessClosure(BusinessClosureEvent),
+    BusinessFinancialSettlement(BusinessFinancialSettlementEvent),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -164,6 +165,17 @@ pub struct BusinessClosureEvent {
     pub closure: BusinessClosure,
     pub workforce_events: Vec<WorkforceEvent>,
     pub wellbeing_events: Vec<WellbeingEvent>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BusinessFinancialSettlementEvent {
+    pub employer: EmployerId,
+    pub period: u64,
+    pub workforce_events: Vec<WorkforceEvent>,
+    pub wellbeing_events: Vec<WellbeingEvent>,
+    /// Present when period settlement made the employer insolvent and the
+    /// linked production site was closed in this same atomic tick.
+    pub closure: Option<BusinessClosure>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -743,6 +755,67 @@ impl SimulationRuntime {
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed.expect("successful enterprise restock must publish its event")))
+    }
+
+    /// Settles a declared business period against institutional revenue,
+    /// operating costs, reserves and payroll. If the employer becomes
+    /// insolvent, the linked production site and employer are closed in the
+    /// same atomic tick, remaining staff are laid off, and every job-loss
+    /// wellbeing effect is journalled with the settlement.
+    pub fn execute_business_financial_settlement(
+        &mut self,
+        target_tick: SimInstant,
+        site: ProductionSiteId,
+        employer: EmployerId,
+        period: u64,
+        settlement_event_id: u64,
+        first_wellbeing_event_id: InstitutionEventId,
+    ) -> Result<(TickCommit, BusinessFinancialSettlementEvent), AtomicTickError<CommerceTickError>> {
+        if site.0 == 0 || settlement_event_id == 0 || settlement_event_id >= (1_u64 << 54)
+            || first_wellbeing_event_id.0 == 0
+            || self.runtime.state().employer_for_business(site) != Some(employer) {
+            return Err(AtomicTickError::Stage(CommerceTickError::BusinessEmployerBindingInvalid));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let (mut workforce_events, mut wellbeing_events) = state.institutions
+                .settle_employer_period(
+                    employer, period, target_tick.ticks(), first_wellbeing_event_id,
+                ).map_err(CommerceTickError::Institution)?;
+            let insolvent = state.institutions.workforce.employer(employer)
+                .is_some_and(|record| record.status == EmployerStatus::Insolvent);
+            let closure = if insolvent {
+                let closure = state.economy.close_production_site(
+                    site, target_tick.ticks(), "employer_insolvency",
+                ).map_err(CommerceTickError::Enterprise)?;
+                let layoffs = workforce_events.iter().filter(|event|
+                    matches!(event, WorkforceEvent::LaidOff { .. })
+                ).count() as u64;
+                let closure_wellbeing_id = InstitutionEventId(
+                    first_wellbeing_event_id.0.checked_add(layoffs)
+                        .ok_or(CommerceTickError::BusinessEmployerBindingInvalid)?
+                );
+                let (closed_workforce, closed_wellbeing) = state.institutions.close_employer(
+                    employer, target_tick.ticks(), closure_wellbeing_id,
+                ).map_err(CommerceTickError::Institution)?;
+                workforce_events.extend(closed_workforce);
+                wellbeing_events.extend(closed_wellbeing);
+                Some(closure)
+            } else {
+                None
+            };
+            let event = BusinessFinancialSettlementEvent {
+                employer, period, workforce_events, wellbeing_events, closure,
+            };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 54) | settlement_event_id),
+                order: event_order(target_tick, 30, sre_core::EntityId::new(site.0), 0),
+                payload: SimulationEvent::BusinessFinancialSettlement(event.clone()),
+            });
+            committed = Some(event);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful business settlement must publish its event")))
     }
 
     /// Closes a production business and its explicitly linked employer as one
