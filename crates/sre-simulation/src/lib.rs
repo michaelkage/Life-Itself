@@ -2545,15 +2545,15 @@ mod tests {
         }).unwrap();
 
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
-        let (order_tick, order) = runtime.execute_enterprise_supply_order(
+        let (order_tick, order) = runtime.execute_enterprise_replenishment(
             SimInstant::from_ticks(1),
-            sre_economy::SupplyOrderRequest {
-                id: sre_economy::SupplyOrderId(1),
-                supplier: sre_economy::SupplierId(10),
-                site: ProductionSiteId(20), good: GoodId(3), units: 10,
-                unit_price_minor: 100, payment_transaction: TransactionId(901),
-            },
-        ).unwrap();
+            ProductionSiteId(20), GoodId(3), 10,
+            &[sre_economy::SupplierQuote {
+                supplier: sre_economy::SupplierId(10), good: GoodId(3),
+                unit_price_minor: 100, lead_time_ticks: 2,
+            }],
+            sre_economy::SupplyOrderId(1), TransactionId(901),
+        ).unwrap().expect("a real shortage with a viable supplier must create an order");
         assert_eq!(order_tick.appended_events, 1);
         assert!(!order.order.delivered);
         assert_eq!(runtime.state().economy.enterprise_network().supplier(
