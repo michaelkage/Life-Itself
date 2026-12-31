@@ -61,6 +61,7 @@ impl SimulationState {
             .ok_or(CommerceTickError::BusinessEmployerBindingInvalid)?;
         if production.status != sre_economy::BusinessStatus::Operating
             || employer_record.status != EmployerStatus::Operating
+            || self.economy.employer_account(employer.0) != Some(production.treasury_account)
             || self.business_employers.get(&site).is_some_and(|existing| *existing != employer)
             || self.business_employers.iter().any(|(other_site, existing)| {
                 *other_site != site && *existing == employer
@@ -2606,6 +2607,7 @@ mod tests {
         state.institutions.workforce.hire(
             employer, sre_institutions::PersonId(42), role, 0, 2_400,
         ).unwrap();
+        state.economy.register_employer_account(employer.0, AccountId(1)).unwrap();
         state.bind_business_employer(ProductionSiteId(40), employer).unwrap();
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
         let (commit, event) = runtime.execute_business_closure(
