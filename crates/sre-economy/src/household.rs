@@ -87,6 +87,8 @@ pub enum HouseholdError {
     Economy(#[from] EconomyError),
     #[error(transparent)]
     Commerce(#[from] crate::CommerceError),
+    #[error(transparent)]
+    Payroll(#[from] crate::PayrollError),
 }
 
 impl HouseholdRegistry {
@@ -246,6 +248,13 @@ impl Economy {
                 Some(existing) if existing == household.shared_wallet => {}
                 Some(_) => return Err(HouseholdError::DuplicateOrInvalidMember),
                 None => staged.register_customer_wallet(person, household.shared_wallet)?,
+            }
+            // Payroll credits for household members land in the shared wallet
+            // by default, so employment income is visible to household budgets.
+            match staged.payroll.employee_wallet(person) {
+                Some(existing) if existing == household.shared_wallet => {}
+                Some(_) => return Err(HouseholdError::DuplicateOrInvalidMember),
+                None => staged.register_employee_wallet(person, household.shared_wallet)?,
             }
         }
         *self = staged;
