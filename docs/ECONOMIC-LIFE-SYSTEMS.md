@@ -46,7 +46,7 @@ The Rust population decision loop now connects configured need goals to explicit
 3. The need-driven planner selects and persists one exact shop quote, reserves the exact shop object and approaches it. Physical arrival and inspection remain host-authoritative.
 4. On completed inspection, the whole-tick transaction settles the purchase, decrements shop stock, records the sale and delivers the purchased quantity to NPC inventory. Household members additionally require an available category budget.
 5. The follow observation exposes the selected quote before purchase and the resulting inventory/action/need state after purchase and consumption.
-6. The consumption action alone removes goods and applies its item-specific positive NeedEffects, after the inventory debit succeeds. A purchase alone never satisfies a need. Generic action need effects remain explicit for non-consumption actions.
+6. The consumption action alone removes goods and applies its item-specific negative NeedEffects, after the inventory debit succeeds. A purchase alone never satisfies a need; the consumption action must have a matching inventory debit and a negative configured need-pressure delta. Generic action need effects remain explicit for non-consumption actions.
 
 ## Cross-system invariants
 
