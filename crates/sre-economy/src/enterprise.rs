@@ -110,6 +110,17 @@ pub struct SupplyProcurementPlan {
     pub target_stock: u64,
 }
 
+/// Persisted, explicit reorder policy. It is evaluated only when the
+/// simulation receives a relevant stock/business signal, never on a timer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InventoryReorderPolicy {
+    pub site: ProductionSiteId,
+    pub good: GoodId,
+    pub reorder_below: u64,
+    pub target_stock: u64,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SupplyOrder {
     pub id: SupplyOrderId,
@@ -167,6 +178,8 @@ pub struct EnterpriseNetwork {
     deliveries: BTreeMap<DeliveryId, (SupplyOrderId, SupplyDeliveryReceipt)>,
     production: BTreeMap<ProductionEventId, (ProductionRunRequest, ProductionReceipt)>,
     closures: BTreeMap<ProductionSiteId, BusinessClosure>,
+    #[serde(default)]
+    reorder_policies: BTreeMap<(ProductionSiteId, GoodId), InventoryReorderPolicy>,
 }
 
 #[derive(Debug, Eq, PartialEq, Error)]
@@ -204,6 +217,33 @@ impl EnterpriseNetwork {
     pub fn order(&self, id: SupplyOrderId) -> Option<&SupplyOrder> { self.orders.get(&id) }
     pub fn suppliers(&self) -> impl Iterator<Item = &Supplier> { self.suppliers.values() }
     pub fn sites(&self) -> impl Iterator<Item = &ProductionSite> { self.sites.values() }
+
+    pub fn reorder_policy(&self, site: ProductionSiteId, good: GoodId) -> Option<&InventoryReorderPolicy> {
+        self.reorder_policies.get(&(site, good))
+    }
+
+    pub fn register_reorder_policy(
+        &mut self, policy: InventoryReorderPolicy,
+    ) -> Result<(), EnterpriseError> {
+        if policy.reorder_below == 0 || policy.target_stock <= policy.reorder_below
+            || !self.sites.contains_key(&policy.site) {
+            return Err(EnterpriseError::InvalidValue);
+        }
+        self.reorder_policies.insert((policy.site, policy.good), policy);
+        Ok(())
+    }
+
+    pub fn projected_stock(
+        &self, site: ProductionSiteId, good: GoodId,
+    ) -> Result<u64, EnterpriseError> {
+        let site = self.sites.get(&site).ok_or(EnterpriseError::UnknownEntity)?;
+        let on_hand = site.inventory.get(&good).copied().unwrap_or(0);
+        let in_transit = self.orders.values()
+            .filter(|order| order.site == site.id && order.good == good && !order.delivered)
+            .try_fold(0_u64, |sum, order| sum.checked_add(order.units)
+                .ok_or(EnterpriseError::ArithmeticOverflow))?;
+        on_hand.checked_add(in_transit).ok_or(EnterpriseError::ArithmeticOverflow)
+    }
 
     pub fn register_supplier(&mut self, supplier: Supplier) -> Result<(), EnterpriseError> {
         if supplier.id.0 == 0 || supplier.name.trim().is_empty()
@@ -262,13 +302,7 @@ impl EnterpriseNetwork {
         if target_stock == 0 { return Err(EnterpriseError::InvalidValue); }
         let site = self.sites.get(&site_id).ok_or(EnterpriseError::UnknownEntity)?;
         if site.status != BusinessStatus::Operating { return Err(EnterpriseError::NotOperating); }
-        let on_hand = site.inventory.get(&good).copied().unwrap_or(0);
-        let in_transit = self.orders.values()
-            .filter(|order| order.site == site_id && order.good == good && !order.delivered)
-            .try_fold(0_u64, |sum, order| sum.checked_add(order.units)
-                .ok_or(EnterpriseError::ArithmeticOverflow))?;
-        let projected = on_hand.checked_add(in_transit)
-            .ok_or(EnterpriseError::ArithmeticOverflow)?;
+        let projected = self.projected_stock(site_id, good)?;
         let deficit = target_stock.saturating_sub(projected);
         if deficit == 0 { return Ok(None); }
 
