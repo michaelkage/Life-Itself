@@ -11,9 +11,9 @@ use sre_domain::EventOrder;
 use sre_events::{EventRecord, EventJournal};
 use sre_persistence::{CheckpointError, TickCheckpoint};
 use sre_runtime::{AtomicTickError, AtomicTickRuntime, RuntimeRestoreError, TickCommit};
-use sre_economy::{ApplyOutcome, CommerceError, Economy, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan, TransactionId, WageReceipt, WageSettlementRequest};
+use sre_economy::{ApplyOutcome, BusinessClosure, CommerceError, Economy, EnterpriseError, GoodId, HouseholdError, HouseholdPersonId, HouseholdPurchaseRequest, LedgerTransaction, ProductionSiteId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan, TransactionId, WageReceipt, WageSettlementRequest};
 use sre_world::{WorldEvent, WorldState};
-use sre_institutions::{AttendanceRecord, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WorkforceEvent};
+use sre_institutions::{AttendanceRecord, InstitutionError, InstitutionEvent, InstitutionEventId, InstitutionState, PersonId, ShiftId, WellbeingBehaviorSignal, WellbeingEvent, WorkforceEvent};
 use thiserror::Error;
 use std::collections::{BTreeMap, BTreeSet};
 use sre_population::{ActionCatalog, ActionEvent, ActivityPurpose, GoalEvaluation, GoalId, GoalStatus, HostNavigationState, HostTravelFeedback, LodCadence, NpcGoal, NpcId, NpcPresence, ObjectError, ObjectInteractionState, PopulationError, PopulationSchedule, PopulationState, PopulationSubsystem, PresenceStatus, InteractionCapability, WorldObjectId, WorldObjectKind, RouteEdgeId, RoutineDisruption, RoutineExecution, SocialInteraction, SocialTrustState, TravelAdvance, WorldObjectEvent, WorldPosition, NpcFollowSnapshot};
@@ -55,6 +55,8 @@ pub enum SimulationEvent {
     CommerceRestock(CommerceRestockEvent),
     CommerceInventoryDelivery(CommerceInventoryDeliveryEvent),
     PayrollSettlement(PayrollSettlementEvent),
+    EnterpriseShopRestock(EnterpriseShopRestockEvent),
+    BusinessClosure(BusinessClosureEvent),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -100,6 +102,20 @@ pub struct NpcHouseholdShopPurchaseCommand {
     pub category: String,
     pub budget_period: u64,
     pub transaction_id: TransactionId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EnterpriseShopRestockEvent {
+    pub site: ProductionSiteId,
+    pub shopfront_id: u64,
+    pub receipt: RestockReceipt,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BusinessClosureEvent {
+    pub closure: BusinessClosure,
+    pub workforce_events: Vec<WorkforceEvent>,
+    pub wellbeing_events: Vec<WellbeingEvent>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -537,6 +553,75 @@ impl SimulationRuntime {
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed_restock.expect("successful restock tick must publish its event")))
+    }
+
+    /// Transfers produced stock into a registered physical shop and journals
+    /// the production-site debit and shop restock in one atomic tick.
+    pub fn execute_enterprise_shop_restock(
+        &mut self,
+        target_tick: SimInstant,
+        event: TransactionId,
+        site: ProductionSiteId,
+        shopfront_id: u64,
+        good: GoodId,
+        units: u64,
+    ) -> Result<(TickCommit, EnterpriseShopRestockEvent), AtomicTickError<CommerceTickError>> {
+        if event.0 >= (1_u64 << 61) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        if self.runtime.state().economy.commerce.restock_receipt(event).is_some() {
+            return Err(AtomicTickError::Stage(CommerceTickError::AlreadyRestocked));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let receipt = state.economy.restock_shopfront_from_site(
+                event, site, shopfront_id, good, units,
+            ).map_err(CommerceTickError::Enterprise)?;
+            let restock = EnterpriseShopRestockEvent { site, shopfront_id, receipt };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 61) | event.0),
+                order: event_order(target_tick, 19, sre_core::EntityId::new(site.0), 0),
+                payload: SimulationEvent::EnterpriseShopRestock(restock.clone()),
+            });
+            committed = Some(restock);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful enterprise restock must publish its event")))
+    }
+
+    /// Closes a production business and its explicitly linked employer as one
+    /// durable transition. All active employees are laid off and receive the
+    /// institution's declared job-loss wellbeing consequences; no future
+    /// attendance can be settled against the closed employer.
+    pub fn execute_business_closure(
+        &mut self,
+        target_tick: SimInstant,
+        site: ProductionSiteId,
+        employer: sre_institutions::EmployerId,
+        reason: &str,
+        first_wellbeing_event_id: InstitutionEventId,
+    ) -> Result<(TickCommit, BusinessClosureEvent), AtomicTickError<CommerceTickError>> {
+        if site.0 == 0 || site.0 >= (1_u64 << 58) || reason.trim().is_empty()
+            || first_wellbeing_event_id.0 == 0 {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let closure = state.economy.close_production_site(site, target_tick.ticks(), reason)
+                .map_err(CommerceTickError::Enterprise)?;
+            let (workforce_events, wellbeing_events) = state.institutions.close_employer(
+                employer, target_tick.ticks(), first_wellbeing_event_id,
+            ).map_err(CommerceTickError::Institution)?;
+            let event = BusinessClosureEvent { closure, workforce_events, wellbeing_events };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 58) | site.0),
+                order: event_order(target_tick, 31, sre_core::EntityId::new(site.0), 0),
+                payload: SimulationEvent::BusinessClosure(event.clone()),
+            });
+            committed = Some(event);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful business closure must publish its event")))
     }
 
     pub fn tick(&self) -> SimInstant { self.runtime.tick() }
@@ -1026,6 +1111,8 @@ pub enum CommerceTickError {
     Household(#[from] HouseholdError),
     #[error(transparent)]
     Commerce(#[from] CommerceError),
+    #[error(transparent)]
+    Enterprise(#[from] EnterpriseError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
