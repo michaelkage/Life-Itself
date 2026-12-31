@@ -668,7 +668,11 @@ impl SimulationRuntime {
         let commit = self.execute_tick(target_tick, |state, events| {
             let receipt = state.economy.run_production(request)
                 .map_err(CommerceTickError::Enterprise)?;
-            let transaction = receipt.transaction.and_then(|id| state.economy.ledger.transaction(id).cloned());
+            let transaction = match receipt.transaction {
+                Some(id) => Some(state.economy.ledger.transaction(id)
+                    .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone()),
+                None => None,
+            };
             let event = EnterpriseProductionEvent { receipt, transaction };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 55) | production_event_id),
