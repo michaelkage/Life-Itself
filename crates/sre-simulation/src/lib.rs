@@ -991,16 +991,9 @@ impl SimulationRuntime {
                     let inventory = action_state.map(|action| action.inventory.clone()).unwrap_or_default();
                     for (category, binding) in catalog.need_goal_bindings() {
                         let Some(level) = needs.get(&binding.need).copied() else { continue; };
-                        // Do not create another shopping goal while the NPC
-                        // already holds the configured quantity for that profile.
-                        if catalog.shopping_profile(category).is_some_and(|profile| {
-                            profile.acceptable_goods.iter().any(|good| {
-                                u64::from(inventory.get(&good.0).copied().unwrap_or(0))
-                                    >= profile.desired_units
-                            })
-                        }) {
-                            continue;
-                        }
+                        // Keep the need goal active even when stock is already
+                        // held: the same goal must now drive the configured
+                        // consumption action instead of disappearing forever.
                         if level < binding.threshold_milli { continue; }
                         let Some(npc) = state.population.npcs.get_mut(owner) else { continue; };
                         let already_active = npc.goals.iter().any(|goal| {
@@ -1031,38 +1024,69 @@ impl SimulationRuntime {
                 } else { None };
                 if let Some((choice, category)) = choice_and_category {
                     if let Some(catalog) = options.action_catalog {
-                        if let Some(profile) = catalog.shopping_profile(&category).cloned() {
-                            if let Some(plan) = state.economy.plan_shopping_for_goal(
-                                owner.0, choice.goal_id.0, &profile,
-                            )? {
-                                let object_id = WorldObjectId(plan.world_object_id);
-                                let object = state.population.objects.get(object_id)
-                                    .ok_or(ObjectError::UnknownObject(object_id))?;
-                                if object.kind != WorldObjectKind::ServicePoint
-                                    || object.location.0 != plan.location_id
-                                    || !object.capabilities.contains(&InteractionCapability::Inspect)
-                                {
-                                    return Err(PopulationError::InvalidShoppingShopfront);
+                        if let Some(mut profile) = catalog.shopping_profile(&category).cloned() {
+                            // Goods are alternatives, not additive substitutes.
+                            // Use the largest configured-good quantity already
+                            // held, and shop only for the remaining deficit.
+                            let held_units = profile.acceptable_goods.iter()
+                                .map(|good| u64::from(
+                                    state.population.actions.state(*owner)
+                                        .and_then(|action| action.inventory.get(&good.0).copied())
+                                        .unwrap_or(0)
+                                ))
+                                .max().unwrap_or(0);
+                            profile.desired_units = profile.desired_units.saturating_sub(held_units);
+                            if profile.desired_units > 0 {
+                                if let Some(plan) = state.economy.plan_shopping_for_goal(
+                                    owner.0, choice.goal_id.0, &profile,
+                                )? {
+                                    let object_id = WorldObjectId(plan.world_object_id);
+                                    let object = state.population.objects.get(object_id)
+                                        .ok_or(ObjectError::UnknownObject(object_id))?;
+                                    if object.kind != WorldObjectKind::ServicePoint
+                                        || object.location.0 != plan.location_id
+                                        || !object.capabilities.contains(&InteractionCapability::Inspect)
+                                    {
+                                        return Err(PopulationError::InvalidShoppingShopfront);
+                                    }
+                                    let goal_created_tick = state.population.npcs.get(owner)
+                                        .and_then(|npc| npc.goals.get(choice.goal_id))
+                                        .map(|goal| goal.created_tick)
+                                        .ok_or(PopulationError::UnknownGoal(choice.goal_id))?;
+                                    let inspection_completed = state.population.objects.events(*owner).any(|event| {
+                                        event.object == object_id
+                                            && event.capability == InteractionCapability::Inspect
+                                            && event.kind == sre_population::ObjectEventKind::Completed
+                                            && event.tick > goal_created_tick
+                                    });
+                                    if !inspection_completed && state.population.activities.active(*owner).is_none() {
+                                        match state.population.identify_specific_object_and_approach(
+                                            *owner, object_id, InteractionCapability::Inspect,
+                                            ActivityPurpose::Goal(choice.goal_id), target_tick,
+                                        ) {
+                                            Ok(_) => {},
+                                            Err(PopulationError::Object(ObjectError::NoLongerUsable(_)))
+                                                | Err(PopulationError::Object(ObjectError::ReservationLost(_))) => {},
+                                            Err(error) => return Err(error),
+                                        }
+                                    }
                                 }
-                                let goal_created_tick = state.population.npcs.get(owner)
-                                    .and_then(|npc| npc.goals.get(choice.goal_id))
-                                    .map(|goal| goal.created_tick)
-                                    .ok_or(PopulationError::UnknownGoal(choice.goal_id))?;
-                                let inspection_completed = state.population.objects.events(*owner).any(|event| {
-                                    event.object == object_id
-                                        && event.capability == InteractionCapability::Inspect
-                                        && event.kind == sre_population::ObjectEventKind::Completed
-                                        && event.tick > goal_created_tick
-                                });
-                                if !inspection_completed && state.population.activities.active(*owner).is_none() {
-                                    match state.population.identify_specific_object_and_approach(
-                                        *owner, object_id, InteractionCapability::Inspect,
-                                        ActivityPurpose::Goal(choice.goal_id), target_tick,
-                                    ) {
-                                        Ok(_) => {},
-                                        Err(PopulationError::Object(ObjectError::NoLongerUsable(_)))
-                                            | Err(PopulationError::Object(ObjectError::ReservationLost(_))) => {},
-                                        Err(error) => return Err(error),
+                            } else if state.population.activities.active(*owner).is_none() {
+                                // Once the required good is in inventory, the
+                                // need goal switches to its configured action
+                                // plan. Need satisfaction is bound to the
+                                // matching inventory debit at action completion.
+                                let can_plan = state.population.actions.state(*owner)
+                                    .is_some_and(|action| action.active.is_none() && action.plan.is_none());
+                                if can_plan {
+                                    if let Some(targets) = catalog.target_for_goal(&category) {
+                                        match state.population.plan_npc_actions(
+                                            *owner, choice.goal_id, targets, target_tick, catalog, 256,
+                                        ) {
+                                            Ok(_) => {},
+                                            Err(PopulationError::Action(sre_population::ActionError::NoPlan { .. })) => {},
+                                            Err(error) => return Err(error),
+                                        }
                                     }
                                 }
                             }
@@ -1092,8 +1116,7 @@ impl SimulationRuntime {
                                 }
                             }
                         }
-                    }
-                    goal_choices.push((*owner, choice));
+                    }                    goal_choices.push((*owner, choice));
                 }
             }
             let action_events = if let Some(catalog) = options.action_catalog {
