@@ -87,9 +87,9 @@ pub enum SimulationEvent {
     CommerceRestock(CommerceRestockEvent),
     CommerceInventoryDelivery(CommerceInventoryDeliveryEvent),
     PayrollSettlement(PayrollSettlementEvent),
-    EnterpriseSupplyOrder(SupplyOrder),
+    EnterpriseSupplyOrder(EnterpriseSupplyOrderEvent),
     EnterpriseSupplyDelivery(SupplyDeliveryReceipt),
-    EnterpriseProduction(ProductionReceipt),
+    EnterpriseProduction(EnterpriseProductionEvent),
     EnterpriseShopRestock(EnterpriseShopRestockEvent),
     BusinessClosure(BusinessClosureEvent),
 }
@@ -137,6 +137,18 @@ pub struct NpcHouseholdShopPurchaseCommand {
     pub category: String,
     pub budget_period: u64,
     pub transaction_id: TransactionId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EnterpriseSupplyOrderEvent {
+    pub order: SupplyOrder,
+    pub transaction: LedgerTransaction,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EnterpriseProductionEvent {
+    pub receipt: ProductionReceipt,
+    pub transaction: Option<LedgerTransaction>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -603,12 +615,15 @@ impl SimulationRuntime {
         let commit = self.execute_tick(target_tick, |state, events| {
             let order = state.economy.order_supplies(request)
                 .map_err(CommerceTickError::Enterprise)?;
+            let transaction = state.economy.ledger.transaction(order.payment_transaction)
+                .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
+            let event = EnterpriseSupplyOrderEvent { order, transaction };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 57) | request.id.0),
                 order: event_order(target_tick, 16, sre_core::EntityId::new(request.id.0), 0),
-                payload: SimulationEvent::EnterpriseSupplyOrder(order.clone()),
+                payload: SimulationEvent::EnterpriseSupplyOrder(event.clone()),
             });
-            committed = Some(order);
+            committed = Some(event);
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed.expect("successful supply order must publish its event")))
@@ -653,12 +668,14 @@ impl SimulationRuntime {
         let commit = self.execute_tick(target_tick, |state, events| {
             let receipt = state.economy.run_production(request)
                 .map_err(CommerceTickError::Enterprise)?;
+            let transaction = receipt.transaction.and_then(|id| state.economy.ledger.transaction(id).cloned());
+            let event = EnterpriseProductionEvent { receipt, transaction };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 55) | production_event_id),
                 order: event_order(target_tick, 18, sre_core::EntityId::new(production_event_id), 0),
-                payload: SimulationEvent::EnterpriseProduction(receipt.clone()),
+                payload: SimulationEvent::EnterpriseProduction(event.clone()),
             });
-            committed = Some(receipt);
+            committed = Some(event);
             Ok::<_, CommerceTickError>(())
         })?;
         Ok((commit, committed.expect("successful production must publish its event")))
@@ -2543,7 +2560,7 @@ mod tests {
         assert_eq!(runtime.journal().records().len(), 4);
         assert!(matches!(
             &runtime.journal().records()[0].payload,
-            SimulationEvent::EnterpriseSupplyOrder(found) if found == &order
+            SimulationEvent::EnterpriseSupplyOrder(found) if found.order == order
         ));
         assert!(matches!(
             &runtime.journal().records()[1].payload,
@@ -2551,7 +2568,7 @@ mod tests {
         ));
         assert!(matches!(
             &runtime.journal().records()[2].payload,
-            SimulationEvent::EnterpriseProduction(found) if found == &production
+            SimulationEvent::EnterpriseProduction(found) if found.receipt == production
         ));
         assert!(matches!(
             &runtime.journal().records()[3].payload,
