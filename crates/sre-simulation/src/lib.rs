@@ -2632,6 +2632,12 @@ mod tests {
             outputs_per_batch: [(GoodId(4), 1)].into_iter().collect(),
             enabled: true,
         }).unwrap();
+        state.economy.register_inventory_reorder_policy(
+            sre_economy::InventoryReorderPolicy {
+                site: ProductionSiteId(20), good: GoodId(3),
+                reorder_below: 5, target_stock: 10, enabled: true,
+            },
+        ).unwrap();
         state.economy.commerce.register_listing(sre_economy::CommerceListing {
             id: GoodId(4), seller: 20, seller_account: AccountId(2),
             name: "Bread".into(), currency: CurrencyCode::new("USD").unwrap(),
@@ -2644,9 +2650,9 @@ mod tests {
         }).unwrap();
 
         let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
-        let (order_tick, order) = runtime.execute_enterprise_replenishment(
+        let (order_tick, order) = runtime.execute_enterprise_reorder_signal(
             SimInstant::from_ticks(1),
-            ProductionSiteId(20), GoodId(3), 10,
+            ProductionSiteId(20), GoodId(3),
             &[sre_economy::SupplierQuote {
                 supplier: sre_economy::SupplierId(10), good: GoodId(3),
                 unit_price_minor: 100, lead_time_ticks: 2,
