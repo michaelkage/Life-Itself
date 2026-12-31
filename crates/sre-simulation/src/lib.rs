@@ -648,13 +648,14 @@ impl SimulationRuntime {
         if request.event.0 == 0 || request.event.0 >= (1_u64 << 55) {
             return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
         }
+        let production_event_id = request.event.0;
         let mut committed = None;
         let commit = self.execute_tick(target_tick, |state, events| {
             let receipt = state.economy.run_production(request)
                 .map_err(CommerceTickError::Enterprise)?;
             events.push(EventRecord {
-                id: sre_core::EventId::new((1_u64 << 55) | request.event.0),
-                order: event_order(target_tick, 18, sre_core::EntityId::new(request.event.0), 0),
+                id: sre_core::EventId::new((1_u64 << 55) | production_event_id),
+                order: event_order(target_tick, 18, sre_core::EntityId::new(production_event_id), 0),
                 payload: SimulationEvent::EnterpriseProduction(receipt.clone()),
             });
             committed = Some(receipt);
