@@ -29,6 +29,8 @@ pub struct SimulationState {
     #[serde(default)]
     business_employers: BTreeMap<ProductionSiteId, EmployerId>,
     pub population: PopulationState,
+    #[serde(default)]
+    pub streaming: sre_streaming::StreamingWorld,
 }
 
 impl SimulationState {
@@ -41,6 +43,7 @@ impl SimulationState {
             institutions: InstitutionState::default(),
             business_employers: BTreeMap::new(),
             population: PopulationState::default(),
+            streaming: sre_streaming::StreamingWorld::default(),
         }
     }
 
@@ -94,6 +97,9 @@ pub enum SimulationEvent {
     EnterpriseShopRestock(EnterpriseShopRestockEvent),
     BusinessClosure(BusinessClosureEvent),
     BusinessFinancialSettlement(BusinessFinancialSettlementEvent),
+    SpatialStreamingPlan(sre_streaming::TileStreamingPlan),
+    SpatialTileLoadCompleted(SpatialTileLoadCompletionEvent),
+    SpatialTileUnloadCompleted(SpatialTileUnloadCompletionEvent),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -180,6 +186,19 @@ pub struct BusinessFinancialSettlementEvent {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SpatialTileLoadCompletionEvent {
+    pub request: sre_streaming::TileLoadRequest,
+    pub loaded_revision: u64,
+    pub accepted: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SpatialTileUnloadCompletionEvent {
+    pub request: sre_streaming::TileUnloadRequest,
+    pub accepted: bool,
+}
+
 pub struct ShiftWageSettlementCommand {
     pub shift: ShiftId,
     pub person: PersonId,
@@ -340,6 +359,91 @@ impl SimulationRuntime {
                 .find_map(|goal| state.economy.shopping_plan_for_goal(owner.0, goal.id.0).cloned())
         });
         Some(NpcInstitutionObservation { population, wellbeing, shopping_plan })
+    }
+
+    /// Computes a bounded tile residency plan and journals the exact requests.
+    /// Tile registration is performed when the city catalog is loaded; this
+    /// method only changes residency and never creates simulation entities.
+    pub fn execute_tile_streaming_plan(
+        &mut self,
+        target_tick: SimInstant,
+        event_id: u64,
+        center: sre_streaming::TileCoord,
+        radius_tiles: i32,
+        max_loads: usize,
+        max_unloads: usize,
+    ) -> Result<(TickCommit, sre_streaming::TileStreamingPlan), AtomicTickError<CommerceTickError>> {
+        if event_id == 0 || event_id >= (1_u64 << 51) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let plan = state.streaming.plan_residency(center, radius_tiles, max_loads, max_unloads)
+                .map_err(CommerceTickError::SpatialStreaming)?;
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 51) | event_id),
+                order: event_order(target_tick, 5, sre_core::EntityId::new(event_id), 0),
+                payload: SimulationEvent::SpatialStreamingPlan(plan.clone()),
+            });
+            committed = Some(plan);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful streaming plan must be published")))
+    }
+
+    /// Accepts a host tile-load completion only for the exact outstanding
+    /// generation and content revision, then journals whether it was current.
+    pub fn execute_tile_load_completion(
+        &mut self,
+        target_tick: SimInstant,
+        event_id: u64,
+        request: sre_streaming::TileLoadRequest,
+        loaded_revision: u64,
+    ) -> Result<(TickCommit, SpatialTileLoadCompletionEvent), AtomicTickError<CommerceTickError>> {
+        if event_id == 0 || event_id >= (1_u64 << 51) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let accepted = state.streaming.complete_load(&request, loaded_revision)
+                .map_err(CommerceTickError::SpatialStreaming)?;
+            let event = SpatialTileLoadCompletionEvent { request: request.clone(), loaded_revision, accepted };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 51) | event_id),
+                order: event_order(target_tick, 6, sre_core::EntityId::new(event_id), 0),
+                payload: SimulationEvent::SpatialTileLoadCompleted(event.clone()),
+            });
+            committed = Some(event);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful tile load completion must be published")))
+    }
+
+    /// Completes a host-side visual unload. Persistent entity placement and all
+    /// simulation-domain records remain untouched.
+    pub fn execute_tile_unload_completion(
+        &mut self,
+        target_tick: SimInstant,
+        event_id: u64,
+        request: sre_streaming::TileUnloadRequest,
+    ) -> Result<(TickCommit, SpatialTileUnloadCompletionEvent), AtomicTickError<CommerceTickError>> {
+        if event_id == 0 || event_id >= (1_u64 << 51) {
+            return Err(AtomicTickError::Stage(CommerceTickError::TransactionIdOutOfRange));
+        }
+        let mut committed = None;
+        let commit = self.execute_tick(target_tick, |state, events| {
+            let accepted = state.streaming.complete_unload(request)
+                .map_err(CommerceTickError::SpatialStreaming)?;
+            let event = SpatialTileUnloadCompletionEvent { request, accepted };
+            events.push(EventRecord {
+                id: sre_core::EventId::new((1_u64 << 51) | event_id),
+                order: event_order(target_tick, 6, sre_core::EntityId::new(event_id), 0),
+                payload: SimulationEvent::SpatialTileUnloadCompleted(event),
+            });
+            committed = Some(event);
+            Ok::<_, CommerceTickError>(())
+        })?;
+        Ok((commit, committed.expect("successful tile unload completion must be published")))
     }
 
     /// Settles a concrete market purchase inside the same atomic tick and
@@ -1473,6 +1577,8 @@ pub enum CommerceTickError {
     Enterprise(#[from] EnterpriseError),
     #[error(transparent)]
     BusinessCashFlow(#[from] sre_economy::BusinessCashFlowError),
+    #[error(transparent)]
+    SpatialStreaming(#[from] sre_streaming::StreamingError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
@@ -3004,6 +3110,45 @@ mod tests {
             sre_economy::BusinessStatus::Closed);
         assert_eq!(runtime.state().institutions.workforce.employer(employer).unwrap().status,
             EmployerStatus::Closed);
+    }
+
+    #[test]
+    fn simulation_checkpoint_keeps_entity_placement_after_visual_tile_unload() {
+        let mut state = funded_state();
+        let near = sre_streaming::TileCoord { x: 0, y: 0, level: 0 };
+        let far = sre_streaming::TileCoord { x: 8, y: 0, level: 0 };
+        for coord in [near, far] {
+            state.streaming.register_tile(sre_streaming::TileDescriptor {
+                coord, content_revision: 1, source_key: format!("city/{}/{}", coord.x, coord.y),
+            }).unwrap();
+        }
+        state.streaming.register_entity(sre_streaming::PersistentEntityLocation {
+            entity: sre_streaming::PersistentEntityId(700), tile: near,
+            local_x_mm: 100, local_y_mm: 200, local_z_mm: 0, revision: 1,
+        }).unwrap();
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        let (_, first_plan) = runtime.execute_tile_streaming_plan(
+            SimInstant::from_ticks(1), 1, near, 0, 1, 0,
+        ).unwrap();
+        let first_load = first_plan.loads.into_iter().next().unwrap();
+        assert!(runtime.execute_tile_load_completion(
+            SimInstant::from_ticks(2), 2, first_load, 1,
+        ).unwrap().1.accepted);
+        let (_, next_plan) = runtime.execute_tile_streaming_plan(
+            SimInstant::from_ticks(3), 3, far, 0, 1, 1,
+        ).unwrap();
+        let unload = next_plan.unloads.into_iter().next().unwrap();
+        let load = next_plan.loads.into_iter().next().unwrap();
+        assert!(runtime.execute_tile_unload_completion(
+            SimInstant::from_ticks(4), 4, unload,
+        ).unwrap().1.accepted);
+        assert!(runtime.execute_tile_load_completion(
+            SimInstant::from_ticks(5), 5, load, 1,
+        ).unwrap().1.accepted);
+        assert_eq!(runtime.state().streaming.tile(near).unwrap().state, sre_streaming::TileState::Unloaded);
+        assert_eq!(runtime.state().streaming.entity(sre_streaming::PersistentEntityId(700)).unwrap().tile, near);
+        let restored = SimulationRuntime::restore(runtime.checkpoint().unwrap()).unwrap();
+        assert_eq!(restored.state().streaming.entity(sre_streaming::PersistentEntityId(700)).unwrap().tile, near);
     }
 
 }

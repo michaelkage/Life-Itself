@@ -18,6 +18,7 @@ sre-economy = { path = "../sre-economy" }
 sre-institutions = { path = "../sre-institutions" }
 sre-world = { path = "../sre-world" }
 sre-population = { path = "../sre-population" }
+sre-streaming = { path = "../sre-streaming" }
 
 [dev-dependencies]
 postcard.workspace = true

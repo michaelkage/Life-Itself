@@ -13,7 +13,7 @@ SRE's spatial streaming boundary separates **persistent simulation state** from 
 
 The `sre-streaming` crate provides stable integer tile coordinates with correct negative-coordinate floor semantics, a catalog of known tiles, deterministic radius-based residency planning with explicit load/unload budgets, nearest-first loads, farthest-first unloads, generation-checked async completion, explicit player/NPC/vehicle/mission/editor pins, and a serializable entity placement index independent of tile residency.
 
-The crate is deliberately independent of `sre-simulation`: hosts can load and unload visual resources without making the loaded tile set authoritative. Integration with city-data ingestion, navigation caches and renderer resource lifecycles remains the next stage.
+The crate remains a small independent domain dependency, and `SimulationState` now persists its `StreamingWorld` alongside population, economy and world state. `SimulationRuntime` journals residency plans and generation-checked host load/unload completions. A checkpoint round-trip test unloads a tile and proves its persistent entity placement survives. Integration with city-data ingestion, navigation caches and renderer resource lifecycles remains the next stage.
 
 ## Invariants
 
