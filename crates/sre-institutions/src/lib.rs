@@ -375,6 +375,25 @@ impl WorkforceState {
         Ok(())
     }
 
+    /// Reconciles the employer's period inputs from its authoritative treasury
+    /// and classified ledger cash-flow events before solvency is evaluated.
+    pub fn reconcile_financial_position(
+        &mut self,
+        employer_id: EmployerId,
+        opening_reserve_minor: u64,
+        period_inflows_minor: u64,
+        period_operating_cost_minor: u64,
+    ) -> Result<(), InstitutionError> {
+        let employer = self.employers.get_mut(&employer_id).ok_or(InstitutionError::UnknownEntity)?;
+        if employer.status == EmployerStatus::Closed {
+            return Err(InstitutionError::InvalidTransition);
+        }
+        employer.cash_reserve_minor = opening_reserve_minor;
+        employer.revenue_per_period_minor = period_inflows_minor;
+        employer.operating_cost_per_period_minor = period_operating_cost_minor;
+        Ok(())
+    }
+
     pub fn update_financials(
         &mut self, employer_id: EmployerId, revenue_per_period_minor: u64,
         operating_cost_per_period_minor: u64,

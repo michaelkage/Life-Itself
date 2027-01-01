@@ -171,6 +171,7 @@ pub struct BusinessClosureEvent {
 pub struct BusinessFinancialSettlementEvent {
     pub employer: EmployerId,
     pub period: u64,
+    pub cash_flow: sre_economy::BusinessCashFlowStatement,
     pub workforce_events: Vec<WorkforceEvent>,
     pub wellbeing_events: Vec<WellbeingEvent>,
     /// Present when period settlement made the employer insolvent and the
@@ -849,6 +850,20 @@ impl SimulationRuntime {
         }
         let mut committed = None;
         let commit = self.execute_tick(target_tick, |state, events| {
+            let cash_flow = state.economy.business_cash_flow_statement(site, period)
+                .map_err(CommerceTickError::BusinessCashFlow)?;
+            let opening_reserve = u64::try_from(cash_flow.opening_cash_minor.max(0))
+                .map_err(|_| CommerceTickError::BusinessCashFlow(sre_economy::BusinessCashFlowError::ArithmeticOverflow))?
+                .checked_add(cash_flow.capital_injections_minor)
+                .ok_or(CommerceTickError::BusinessCashFlow(sre_economy::BusinessCashFlowError::ArithmeticOverflow))?;
+            let operating_costs = cash_flow.supplier_payments_minor
+                .checked_add(cash_flow.production_costs_minor)
+                .and_then(|value| value.checked_add(cash_flow.payroll_minor))
+                .and_then(|value| value.checked_add(cash_flow.owner_withdrawals_minor))
+                .ok_or(CommerceTickError::BusinessCashFlow(sre_economy::BusinessCashFlowError::ArithmeticOverflow))?;
+            state.institutions.workforce.reconcile_financial_position(
+                employer, opening_reserve, cash_flow.sales_revenue_minor, operating_costs,
+            ).map_err(CommerceTickError::Institution)?;
             let (mut workforce_events, mut wellbeing_events) = state.institutions
                 .settle_employer_period(
                     employer, period, target_tick.ticks(), first_wellbeing_event_id,
@@ -876,7 +891,7 @@ impl SimulationRuntime {
                 None
             };
             let event = BusinessFinancialSettlementEvent {
-                employer, period, workforce_events, wellbeing_events, closure,
+                employer, period, cash_flow, workforce_events, wellbeing_events, closure,
             };
             events.push(EventRecord {
                 id: sre_core::EventId::new((1_u64 << 54) | settlement_event_id),
