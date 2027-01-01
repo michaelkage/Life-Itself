@@ -185,7 +185,6 @@ pub struct BusinessFinancialSettlementEvent {
     pub closure: Option<BusinessClosure>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SpatialTileLoadCompletionEvent {
     pub request: sre_streaming::TileLoadRequest,
@@ -199,6 +198,7 @@ pub struct SpatialTileUnloadCompletionEvent {
     pub accepted: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ShiftWageSettlementCommand {
     pub shift: ShiftId,
     pub person: PersonId,
