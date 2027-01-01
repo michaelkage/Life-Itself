@@ -137,7 +137,6 @@ pub struct CommerceInventoryDeliveryEvent {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EnterpriseReplenishmentCommand {
     pub site: ProductionSiteId,
     pub good: GoodId,
@@ -147,6 +146,7 @@ pub struct EnterpriseReplenishmentCommand {
     pub payment_transaction: TransactionId,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NpcHouseholdShopPurchaseCommand {
     pub npc: NpcId,
     pub shopfront_id: u64,
