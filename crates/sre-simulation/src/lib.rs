@@ -293,15 +293,6 @@ fn record_sale_cash_flow(
     Ok(())
 }
 
-fn record_sale_cash_flow(state: &mut SimulationState, listing: GoodId, period: u64, event_id: u64, transaction: TransactionId) -> Result<(), CommerceTickError> {
-    let Some(account) = state.economy.commerce.listing(listing).map(|item| item.seller_account) else { return Ok(()); };
-    let sites: Vec<_> = state.economy.enterprise_network().sites().filter(|site| site.treasury_account == account).map(|site| site.id).collect();
-    if let [site] = sites.as_slice() {
-        state.economy.record_business_cash_flow(*site, period, event_id, transaction, sre_economy::BusinessCashFlowKind::SalesRevenue)?;
-    }
-    Ok(())
-}
-
 pub struct SimulationRuntime {
     runtime: AtomicTickRuntime<SimulationState, SimulationEvent>,
 }
