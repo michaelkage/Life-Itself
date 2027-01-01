@@ -216,6 +216,12 @@ pub struct PayrollSettlementEvent {
     pub transaction: LedgerTransaction,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NpcHouseholdObservation {
+    pub institutions: NpcInstitutionObservation,
+    pub household_finances: Option<sre_population::HouseholdFinancialAssessment>,
+}
+
 pub struct PopulationTickOptions<'a> {
     pub routine_minute: Option<u16>,
     pub routine_disruptions: &'a [RoutineDisruption],
@@ -663,6 +669,24 @@ impl SimulationRuntime {
             committed_sale.expect("successful household purchase tick must publish its sale"),
             committed_delivery.expect("successful household purchase tick must publish inventory delivery"),
         ))
+    }
+
+    /// Extends the live NPC follow view with the shared household's actual
+    /// bills, wallet balance, dependant count and caller-policy hardship state.
+    pub fn follow_npc_with_household_finances(
+        &self,
+        owner: NpcId,
+        observed_at: SimInstant,
+        recent_limit: usize,
+        policy: sre_population::HouseholdHardshipPolicy,
+    ) -> Option<NpcHouseholdObservation> {
+        let institutions = self.follow_npc_with_institutions(owner, observed_at, recent_limit)?;
+        let state = self.runtime.state();
+        let household = state.population.npcs.get(&owner)?.household;
+        let household_finances = state.population.assess_household_finances(
+            &state.economy, household, observed_at, policy,
+        );
+        Some(NpcHouseholdObservation { institutions, household_finances })
     }
 
     /// Clocks an employee out using host-confirmed worked minutes and pays
