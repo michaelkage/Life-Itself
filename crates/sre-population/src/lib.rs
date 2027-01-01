@@ -1138,6 +1138,7 @@ pub enum PopulationError {
     #[error(transparent)] Economy(#[from] sre_economy::EconomyError),
     #[error(transparent)] Commerce(#[from] sre_economy::CommerceError),
     #[error(transparent)] Household(#[from] sre_economy::HouseholdError),
+    #[error(transparent)] BusinessCashFlow(#[from] sre_economy::BusinessCashFlowError),
     #[error("purchased quantity exceeds NPC inventory capacity")] InventoryQuantityOverflow,
     #[error("shopping plan references a non-inspectable shopfront object")] InvalidShoppingShopfront,
     #[error(transparent)] Activity(#[from] ActivityError),

@@ -277,7 +277,7 @@ fn record_sale_cash_flow(
     period: u64,
     event_id: u64,
     transaction: TransactionId,
-) -> Result<(), CommerceTickError> {
+) -> Result<(), sre_economy::BusinessCashFlowError> {
     let seller_account = state.economy.commerce.listing(listing)
         .map(|item| item.seller_account);
     let Some(account) = seller_account else { return Ok(()); };
