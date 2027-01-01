@@ -852,17 +852,31 @@ impl SimulationRuntime {
         let commit = self.execute_tick(target_tick, |state, events| {
             let cash_flow = state.economy.business_cash_flow_statement(site, period)
                 .map_err(CommerceTickError::BusinessCashFlow)?;
+            let has_period_entries = state.economy.business_cash_flow().entries()
+                .any(|entry| entry.site == site && entry.period == period);
+            let existing_financials = state.institutions.workforce.employer(employer)
+                .ok_or(CommerceTickError::BusinessEmployerBindingInvalid)?.clone();
             let opening_reserve = u64::try_from(cash_flow.opening_cash_minor.max(0))
                 .map_err(|_| CommerceTickError::BusinessCashFlow(sre_economy::BusinessCashFlowError::ArithmeticOverflow))?
                 .checked_add(cash_flow.capital_injections_minor)
                 .ok_or(CommerceTickError::BusinessCashFlow(sre_economy::BusinessCashFlowError::ArithmeticOverflow))?;
-            let operating_costs = cash_flow.supplier_payments_minor
-                .checked_add(cash_flow.production_costs_minor)
-                .and_then(|value| value.checked_add(cash_flow.payroll_minor))
-                .and_then(|value| value.checked_add(cash_flow.owner_withdrawals_minor))
+            let opening_deficit = cash_flow.opening_cash_minor.unsigned_abs()
+                .checked_sub(cash_flow.opening_cash_minor.max(0) as u64)
+                .ok_or(CommerceTickError::BusinessCashFlow(sre_economy::BusinessCashFlowError::ArithmeticOverflow))?;
+            let (period_inflows, mut operating_costs) = if has_period_entries {
+                let costs = cash_flow.supplier_payments_minor
+                    .checked_add(cash_flow.production_costs_minor)
+                    .and_then(|value| value.checked_add(cash_flow.payroll_minor))
+                    .and_then(|value| value.checked_add(cash_flow.owner_withdrawals_minor))
+                    .ok_or(CommerceTickError::BusinessCashFlow(sre_economy::BusinessCashFlowError::ArithmeticOverflow))?;
+                (cash_flow.sales_revenue_minor, costs)
+            } else {
+                (existing_financials.revenue_per_period_minor, existing_financials.operating_cost_per_period_minor)
+            };
+            operating_costs = operating_costs.checked_add(opening_deficit)
                 .ok_or(CommerceTickError::BusinessCashFlow(sre_economy::BusinessCashFlowError::ArithmeticOverflow))?;
             state.institutions.workforce.reconcile_financial_position(
-                employer, opening_reserve, cash_flow.sales_revenue_minor, operating_costs,
+                employer, opening_reserve, period_inflows, operating_costs,
             ).map_err(CommerceTickError::Institution)?;
             let (mut workforce_events, mut wellbeing_events) = state.institutions
                 .settle_employer_period(
