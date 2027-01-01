@@ -111,10 +111,11 @@ impl StreamingWorld {
     pub fn plan_residency(&mut self, center: TileCoord, radius_tiles: i32, max_loads: usize, max_unloads: usize) -> Result<TileStreamingPlan, StreamingError> {
         if radius_tiles < 0 { return Err(StreamingError::InvalidRadius); }
         let radius_sq = i128::from(radius_tiles) * i128::from(radius_tiles);
-        let mut desired: Vec<_> = self.tiles.keys().copied().filter(|coord| coord.level == center.level).filter(|coord| {
+        let mut desired: Vec<_> = self.tiles.iter().filter_map(|(coord, record)| {
+            if coord.level != center.level { return None; }
             let dx = i128::from(coord.x) - i128::from(center.x);
             let dy = i128::from(coord.y) - i128::from(center.y);
-            dx * dx + dy * dy <= radius_sq
+            (dx * dx + dy * dy <= radius_sq || !record.pins.is_empty()).then_some(*coord)
         }).collect();
         desired.sort_by_key(|coord| (coord.squared_distance(center), *coord));
         let desired_set: BTreeSet<_> = desired.iter().copied().collect();
@@ -150,6 +151,13 @@ impl StreamingWorld {
     pub fn complete_unload(&mut self, request: TileUnloadRequest) -> Result<bool, StreamingError> {
         let tile = self.tiles.get_mut(&request.coord).ok_or(StreamingError::UnknownTile)?;
         if tile.state != (TileState::Unloading { generation: request.generation }) { return Ok(false); }
+        if !tile.pins.is_empty() {
+            // The host has finished releasing visual resources, but a new pin
+            // arrived during eviction. Mark it unloaded so the next bounded
+            // plan can request a fresh load instead of claiming it is resident.
+            tile.state = TileState::Unloaded;
+            return Ok(false);
+        }
         tile.state = TileState::Unloaded;
         Ok(true)
     }
@@ -214,4 +222,26 @@ mod tests {
         assert_eq!(world.entity(PersistentEntityId(1)).unwrap().tile, coord(1, 0));
         assert_eq!(world.move_entity(PersistentEntityId(1), coord(0, 0), 0, 0, 0, 2), Err(StreamingError::InvalidOrDuplicateEntity));
     }
+    #[test]
+    fn pins_force_residency_even_outside_observer_radius() {
+        let mut world = world(&[(0, 0), (20, 0)]);
+        world.pin(coord(20, 0), TilePinReason::ActiveNpc).unwrap();
+        let plan = world.plan_residency(coord(0, 0), 0, 1, 0).unwrap();
+        assert_eq!(plan.loads.len(), 1);
+        assert_eq!(plan.loads[0].coord, coord(20, 0));
+    }
+
+    #[test]
+    fn a_pin_added_during_unload_cancels_eviction_and_requests_reload() {
+        let mut world = world(&[(0, 0), (5, 0)]);
+        let load = world.plan_residency(coord(0, 0), 0, 1, 0).unwrap().loads.remove(0);
+        world.complete_load(&load, 1).unwrap();
+        let unload = world.plan_residency(coord(5, 0), 0, 1, 1).unwrap().unloads.remove(0);
+        world.pin(coord(0, 0), TilePinReason::ActiveNpc).unwrap();
+        assert!(!world.complete_unload(unload).unwrap());
+        assert_eq!(world.tile(coord(0, 0)).unwrap().state, TileState::Unloaded);
+        let reload = world.plan_residency(coord(5, 0), 1, 1, 0).unwrap();
+        assert!(reload.loads.iter().any(|request| request.coord == coord(0, 0)));
+    }
+
 }
