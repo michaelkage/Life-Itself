@@ -240,7 +240,7 @@ mod tests {
         world.pin(coord(0, 0), TilePinReason::ActiveNpc).unwrap();
         assert!(!world.complete_unload(unload).unwrap());
         assert_eq!(world.tile(coord(0, 0)).unwrap().state, TileState::Unloaded);
-        let reload = world.plan_residency(coord(5, 0), 1, 1, 0).unwrap();
+        let reload = world.plan_residency(coord(5, 0), 1, 2, 0).unwrap();
         assert!(reload.loads.iter().any(|request| request.coord == coord(0, 0)));
     }
 
