@@ -14,8 +14,10 @@ mod household;
 mod enterprise;
 mod payroll;
 mod cashflow;
+mod cashflow;
 pub use enterprise::{BusinessClosure, BusinessStatus, DeliveryId, EnterpriseError, EnterpriseNetwork, ProductionEventId, ProductionReceipt, ProductionRecipe, ProductionRunRequest, ProductionSite, ProductionSiteId, RecipeId, Supplier, SupplierId, InventoryReorderPolicy, SupplierQuote, SupplyDeliveryReceipt, SupplyOrder, SupplyOrderId, SupplyOrderRequest, SupplyProcurementPlan};
 pub use payroll::{PayrollError, PayrollMarket, WageReceipt, WageSettlementRequest};
+pub use cashflow::{BusinessCashFlowBook, BusinessCashFlowEntry, BusinessCashFlowError, BusinessCashFlowKind, BusinessCashFlowStatement};
 pub use cashflow::{BusinessCashFlowBook, BusinessCashFlowEntry, BusinessCashFlowError, BusinessCashFlowKind, BusinessCashFlowStatement};
 pub use household::{BudgetEnvelope, Household, HouseholdError, HouseholdId, HouseholdMember, HouseholdPersonId, HouseholdPurchaseRequest, HouseholdRegistry};
 pub use commerce::{CommerceError, CommerceListing, CommerceMarket, CommerceNeedProfile, CommerceShopfront, GoodId, PurchaseRequest, RestockReceipt, RestockRequest, SaleReceipt, ShoppingPlan};
@@ -224,6 +226,8 @@ pub struct StockTradeRequest {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Economy {
     pub ledger: Ledger,
+    #[serde(default)]
+    business_cash_flow: BusinessCashFlowBook,
     #[serde(default)]
     pub commerce: CommerceMarket,
     #[serde(default)]

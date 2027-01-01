@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use sre_core::{EntityId, SimInstant};
 use sre_economy::{AccountId, ApplyOutcome, Ledger, LedgerTransaction, Posting, Side, TransactionId};
 use thiserror::Error;
+mod household_finance;
+pub use household_finance::{HouseholdFinancialAssessment, HouseholdFinancialCondition, HouseholdHardshipPolicy};
 
 pub mod activity;
 pub use activity::*;

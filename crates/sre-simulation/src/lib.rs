@@ -292,6 +292,15 @@ fn record_sale_cash_flow(
     Ok(())
 }
 
+fn record_sale_cash_flow(state: &mut SimulationState, listing: GoodId, period: u64, event_id: u64, transaction: TransactionId) -> Result<(), CommerceTickError> {
+    let Some(account) = state.economy.commerce.listing(listing).map(|item| item.seller_account) else { return Ok(()); };
+    let sites: Vec<_> = state.economy.enterprise_network().sites().filter(|site| site.treasury_account == account).map(|site| site.id).collect();
+    if let [site] = sites.as_slice() {
+        state.economy.record_business_cash_flow(*site, period, event_id, transaction, sre_economy::BusinessCashFlowKind::SalesRevenue)?;
+    }
+    Ok(())
+}
+
 pub struct SimulationRuntime {
     runtime: AtomicTickRuntime<SimulationState, SimulationEvent>,
 }
@@ -359,6 +368,7 @@ impl SimulationRuntime {
         let commit = self.execute_tick(target_tick, |state, events| {
             let receipt = state.economy.purchase_good(request)
                 .map_err(CommerceTickError::from)?;
+            record_sale_cash_flow(state, request.listing, target_tick.ticks(), request.transaction.0, request.transaction)?;
             let transaction = state.economy.ledger.transaction(request.transaction)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let sale = CommerceSaleEvent { receipt, transaction };
@@ -427,6 +437,7 @@ impl SimulationRuntime {
             let receipt = state.economy.purchase_at_shopfront(
                 transaction_id, npc.0, shopfront_id, listing, units,
             ).map_err(CommerceTickError::from)?;
+            record_sale_cash_flow(state, listing, target_tick.ticks(), transaction_id.0, transaction_id)?;
             let transaction = state.economy.ledger.transaction(transaction_id)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let sale = CommerceSaleEvent { receipt, transaction };
@@ -527,6 +538,7 @@ impl SimulationRuntime {
                 category,
                 period: budget_period,
             }).map_err(CommerceTickError::Household)?;
+            record_sale_cash_flow(state, listing, budget_period, transaction_id.0, transaction_id)?;
             let transaction = state.economy.ledger.transaction(transaction_id)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let sale = CommerceSaleEvent { receipt, transaction };
@@ -589,6 +601,9 @@ impl SimulationRuntime {
                 hourly_wage_minor: attendance.hourly_wage_minor,
                 period,
             }).map_err(CommerceTickError::Payroll)?;
+            if let Some((site, _)) = state.business_employers.iter().find(|(_, bound)| **bound == attendance.employer) {
+                state.economy.record_business_cash_flow(*site, period, attendance_event_id.0, wage_transaction, sre_economy::BusinessCashFlowKind::Payroll)?;
+            }
             let transaction = state.economy.ledger.transaction(wage_transaction)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let settlement = PayrollSettlementEvent {
@@ -650,6 +665,7 @@ impl SimulationRuntime {
         let commit = self.execute_tick(target_tick, |state, events| {
             let order = state.economy.order_supplies(request)
                 .map_err(CommerceTickError::Enterprise)?;
+            state.economy.record_business_cash_flow(request.site, target_tick.ticks(), request.id.0, request.payment_transaction, sre_economy::BusinessCashFlowKind::SupplierPayment)?;
             let transaction = state.economy.ledger.transaction(order.payment_transaction)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let event = EnterpriseSupplyOrderEvent { order, transaction };
@@ -752,8 +768,14 @@ impl SimulationRuntime {
         let production_event_id = request.event.0;
         let mut committed = None;
         let commit = self.execute_tick(target_tick, |state, events| {
+            let recipe_site = state.economy.enterprise_network().recipe(request.recipe).map(|recipe| recipe.site);
             let receipt = state.economy.run_production(request)
                 .map_err(CommerceTickError::Enterprise)?;
+            if receipt.operating_cost_minor > 0 {
+                if let (Some(site), Some(transaction)) = (recipe_site, receipt.transaction) {
+                    state.economy.record_business_cash_flow(site, target_tick.ticks(), request.event.0, transaction, sre_economy::BusinessCashFlowKind::ProductionOperatingCost)?;
+                }
+            }
             let transaction = match receipt.transaction {
                 Some(id) => Some(state.economy.ledger.transaction(id)
                     .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone()),
@@ -1427,6 +1449,8 @@ pub enum CommerceTickError {
     Commerce(#[from] CommerceError),
     #[error(transparent)]
     Enterprise(#[from] EnterpriseError),
+    #[error(transparent)]
+    BusinessCashFlow(#[from] sre_economy::BusinessCashFlowError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
