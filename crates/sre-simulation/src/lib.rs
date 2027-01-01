@@ -137,6 +137,16 @@ pub struct CommerceInventoryDeliveryEvent {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EnterpriseReplenishmentCommand {
+    pub site: ProductionSiteId,
+    pub good: GoodId,
+    pub target_stock: u64,
+    pub quotes: Vec<SupplierQuote>,
+    pub order_id: SupplyOrderId,
+    pub payment_transaction: TransactionId,
+}
+
 pub struct NpcHouseholdShopPurchaseCommand {
     pub npc: NpcId,
     pub shopfront_id: u64,
@@ -807,15 +817,11 @@ impl SimulationRuntime {
     pub fn execute_enterprise_replenishment(
         &mut self,
         target_tick: SimInstant,
-        site: ProductionSiteId,
-        good: GoodId,
-        target_stock: u64,
-        quotes: &[SupplierQuote],
-        order_id: SupplyOrderId,
-        payment_transaction: TransactionId,
+        command: EnterpriseReplenishmentCommand,
     ) -> Result<Option<(TickCommit, EnterpriseSupplyOrderEvent)>, AtomicTickError<CommerceTickError>> {
+        let EnterpriseReplenishmentCommand { site, good, target_stock, quotes, order_id, payment_transaction } = command;
         let plan = self.runtime.state().economy.enterprise_network()
-            .plan_replenishment(&self.runtime.state().economy, site, good, target_stock, quotes)
+            .plan_replenishment(&self.runtime.state().economy, site, good, target_stock, &quotes)
             .map_err(|error| AtomicTickError::Stage(CommerceTickError::Enterprise(error)))?;
         let Some(plan) = plan else { return Ok(None) };
         let request = SupplyOrderRequest {
@@ -847,9 +853,9 @@ impl SimulationRuntime {
             >= policy.reorder_below {
             return Ok(None);
         }
-        self.execute_enterprise_replenishment(
-            target_tick, site, good, policy.target_stock, quotes, order_id, payment_transaction,
-        )
+        self.execute_enterprise_replenishment(target_tick, EnterpriseReplenishmentCommand {
+            site, good, target_stock: policy.target_stock, quotes: quotes.to_vec(), order_id, payment_transaction,
+        })
     }
 
     /// Records physical receipt of reserved supplier stock at a production site.
