@@ -232,7 +232,7 @@ mod tests {
     }
     #[test]
     fn pins_force_residency_even_outside_observer_radius() {
-        let mut world = world(&[(0, 0), (20, 0)]);
+        let mut world = world(&[(20, 0)]);
         world.pin(coord(20, 0), TilePinReason::ActiveNpc).unwrap();
         let plan = world.plan_residency(coord(0, 0), 0, 1, 0).unwrap();
         assert_eq!(plan.loads.len(), 1);
