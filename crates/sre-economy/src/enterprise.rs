@@ -370,6 +370,12 @@ impl EnterpriseNetwork {
 }
 
 impl Economy {
+    pub fn register_inventory_reorder_policy(
+        &mut self, policy: InventoryReorderPolicy,
+    ) -> Result<(), EnterpriseError> {
+        self.enterprises.register_reorder_policy(policy)
+    }
+
     pub fn register_supplier(&mut self, supplier: Supplier) -> Result<(), EnterpriseError> {
         if self.ledger.account(supplier.settlement_account).is_none() {
             return Err(EconomyError::UnknownAccount(supplier.settlement_account).into());
