@@ -478,6 +478,7 @@ impl SimulationRuntime {
             let receipt = state.economy.purchase_at_shopfront(
                 transaction_id, npc.0, shopfront_id, listing, units,
             ).map_err(CommerceTickError::from)?;
+            record_sale_cash_flow(state, listing, target_tick.ticks(), transaction_id.0, transaction_id)?;
             let transaction = state.economy.ledger.transaction(transaction_id)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let sale = CommerceSaleEvent { receipt, transaction };
@@ -538,7 +539,7 @@ impl SimulationRuntime {
                 category,
                 period: budget_period,
             }).map_err(CommerceTickError::Household)?;
-            record_sale_cash_flow(state, listing, budget_period, transaction_id.0, transaction_id)?;
+            record_sale_cash_flow(state, listing, target_tick.ticks(), transaction_id.0, transaction_id)?;
             let transaction = state.economy.ledger.transaction(transaction_id)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let sale = CommerceSaleEvent { receipt, transaction };
@@ -2770,6 +2771,11 @@ mod tests {
         assert_eq!(sale.receipt.total_minor, 500);
         assert_eq!(runtime.state().economy.ledger.account(AccountId(2))
             .unwrap().debit_balance, -500);
+        let supplier_cash = runtime.state().economy.business_cash_flow_statement(ProductionSiteId(20), 1).unwrap();
+        assert_eq!(supplier_cash.supplier_payments_minor, 1_000);
+        let sales_cash = runtime.state().economy.business_cash_flow_statement(ProductionSiteId(20), 5).unwrap();
+        assert_eq!(sales_cash.sales_revenue_minor, 500);
+        assert_eq!(sales_cash.net_cash_flow_minor, 500);
     }
 
     #[test]
@@ -2890,7 +2896,7 @@ mod tests {
         }).unwrap();
         state.population.initialize_npc_needs(NpcId(880), BTreeMap::from([(NeedKind::Hygiene, 800)])).unwrap();
         state.population.objects.register(WorldObject {
-            id: WorldObjectId(880), kind: WorldObjectKind::Furniture, name: "shower".into(),
+            id: WorldObjectId(880), kind: WorldObjectKind::Other, name: "shower".into(),
             location: LocationId(880), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
             ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
             capabilities: BTreeSet::from([InteractionCapability::Use]),

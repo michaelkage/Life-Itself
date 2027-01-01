@@ -50,8 +50,8 @@ impl PopulationState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HouseholdObligation, HouseholdPersonId};
-    use sre_economy::{AccountId, CurrencyCode, Household, HouseholdMember, LedgerAccount};
+    use crate::HouseholdObligation;
+    use sre_economy::{AccountId, CurrencyCode, Household, HouseholdMember, HouseholdPersonId, LedgerAccount};
     #[test]
     fn due_bills_and_dependants_are_visible_in_hardship_assessment() {
         let currency = CurrencyCode::new("NGN").unwrap();
