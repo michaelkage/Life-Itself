@@ -7,6 +7,14 @@ use crate::{AccountId, Economy, Ledger, ProductionSiteId, Side, TransactionId};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum BusinessCashFlowKind { SalesRevenue, CapitalInjection, SupplierPayment, ProductionOperatingCost, Payroll, OwnerWithdrawal }
 impl BusinessCashFlowKind { fn expects_inflow(self) -> bool { matches!(self, Self::SalesRevenue | Self::CapitalInjection) } }
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BusinessCashFlowRequest {
+    pub site: ProductionSiteId,
+    pub period: u64,
+    pub event_id: u64,
+    pub transaction: TransactionId,
+    pub kind: BusinessCashFlowKind,
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BusinessCashFlowEntry {
     pub site: ProductionSiteId, pub period: u64, pub event_id: u64, pub transaction: TransactionId,
@@ -109,7 +117,7 @@ impl Economy {
         transaction: TransactionId, kind: BusinessCashFlowKind,
     ) -> Result<&BusinessCashFlowEntry, BusinessCashFlowError> {
         let treasury = self.enterprises.site(site).ok_or(BusinessCashFlowError::UnknownTreasury)?.treasury_account;
-        self.business_cash_flow.record(&self.ledger, site, treasury, period, event_id, transaction, kind)
+        self.business_cash_flow.record(&self.ledger, treasury, BusinessCashFlowRequest { site, period, event_id, transaction, kind })
     }
     pub fn business_cash_flow(&self) -> &BusinessCashFlowBook { &self.business_cash_flow }
     pub fn business_cash_flow_statement(&self, site: ProductionSiteId, period: u64)
