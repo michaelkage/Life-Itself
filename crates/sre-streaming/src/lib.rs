@@ -119,21 +119,29 @@ impl StreamingWorld {
         }).collect();
         desired.sort_by_key(|coord| (coord.squared_distance(center), *coord));
         let desired_set: BTreeSet<_> = desired.iter().copied().collect();
+        let load_candidates: Vec<_> = desired.into_iter()
+            .filter(|coord| matches!(self.tiles[coord].state, TileState::Unloaded))
+            .take(max_loads).collect();
+        let mut unload_candidates: Vec<_> = self.tiles.iter().filter_map(|(coord, record)| {
+            (matches!(record.state, TileState::Loaded { .. }) && !desired_set.contains(coord) && record.pins.is_empty())
+                .then_some((*coord, coord.squared_distance(center)))
+        }).collect();
+        unload_candidates.sort_by_key(|(coord, distance)| (std::cmp::Reverse(*distance), *coord));
+        unload_candidates.truncate(max_unloads);
+        let operation_count = u64::try_from(load_candidates.len() + unload_candidates.len())
+            .map_err(|_| StreamingError::GenerationOverflow)?;
+        self.next_generation.checked_add(operation_count).ok_or(StreamingError::GenerationOverflow)?;
+
+        // Reserve the full generation range before mutating any tile so even
+        // counter exhaustion cannot leave a partially applied plan.
         let mut plan = TileStreamingPlan::default();
-        for coord in desired {
-            if plan.loads.len() >= max_loads { break; }
-            if !matches!(self.tiles[&coord].state, TileState::Unloaded) { continue; }
+        for coord in load_candidates {
             let generation = self.allocate_generation()?;
             let record = self.tiles.get_mut(&coord).expect("catalog key remains present");
             record.state = TileState::Loading { generation };
             plan.loads.push(TileLoadRequest { coord, generation, content_revision: record.descriptor.content_revision, source_key: record.descriptor.source_key.clone() });
         }
-        let mut candidates: Vec<_> = self.tiles.iter().filter_map(|(coord, record)| {
-            (matches!(record.state, TileState::Loaded { .. }) && !desired_set.contains(coord) && record.pins.is_empty())
-                .then_some((*coord, coord.squared_distance(center)))
-        }).collect();
-        candidates.sort_by_key(|(coord, distance)| (std::cmp::Reverse(*distance), *coord));
-        for (coord, _) in candidates.into_iter().take(max_unloads) {
+        for (coord, _) in unload_candidates {
             let generation = self.allocate_generation()?;
             self.tiles.get_mut(&coord).expect("candidate remains present").state = TileState::Unloading { generation };
             plan.unloads.push(TileUnloadRequest { coord, generation });
@@ -242,6 +250,15 @@ mod tests {
         assert_eq!(world.tile(coord(0, 0)).unwrap().state, TileState::Unloaded);
         let reload = world.plan_residency(coord(5, 0), 1, 2, 0).unwrap();
         assert!(reload.loads.iter().any(|request| request.coord == coord(0, 0)));
+    }
+
+    #[test]
+    fn generation_exhaustion_does_not_partially_mutate_tile_states() {
+        let mut world = world(&[(0, 0), (1, 0)]);
+        world.next_generation = u64::MAX - 1;
+        let before = world.clone();
+        assert_eq!(world.plan_residency(coord(0, 0), 2, 2, 0), Err(StreamingError::GenerationOverflow));
+        assert_eq!(world, before);
     }
 
 }
