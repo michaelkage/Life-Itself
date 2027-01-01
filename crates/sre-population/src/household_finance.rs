@@ -80,5 +80,12 @@ mod tests {
         assert_eq!(assessment.overdue_obligations_minor, 400);
         assert_eq!(assessment.cash_after_due_obligations_minor, 600);
         assert_eq!(assessment.condition, HouseholdFinancialCondition::Critical);
+        population.households.settle_many(&mut economy.ledger, &[9], SimInstant::from_ticks(4), sre_economy::TransactionId(90)).unwrap();
+        let after_payment = population.assess_household_finances(&economy, HouseholdId(5),
+            SimInstant::from_ticks(4), HouseholdHardshipPolicy { reserve_per_member_minor: 400 }).unwrap();
+        assert_eq!(after_payment.due_obligations_minor, 0);
+        assert_eq!(after_payment.overdue_obligations_minor, 0);
+        assert_eq!(after_payment.shared_wallet_balance_minor, 600);
+        assert_eq!(after_payment.condition, HouseholdFinancialCondition::Strained);
     }
 }

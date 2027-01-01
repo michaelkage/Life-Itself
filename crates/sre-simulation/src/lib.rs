@@ -2943,4 +2943,67 @@ mod tests {
         assert!(followed.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Completed));
     }
 
+    #[test]
+    fn business_period_settlement_uses_real_sales_supplier_payments_and_treasury_overdraft() {
+        let mut state = funded_state();
+        state.economy.register_production_site(sre_economy::ProductionSite {
+            id: ProductionSiteId(50), name: "Cash-flow bakery".into(),
+            treasury_account: AccountId(2), operating_cost_account: AccountId(1),
+            inventory: BTreeMap::new(), status: sre_economy::BusinessStatus::Operating,
+            capacity_per_batch: 1, operating_cost_per_unit_minor: 0,
+        }).unwrap();
+        state.economy.register_supplier(sre_economy::Supplier {
+            id: sre_economy::SupplierId(60), name: "Flour supplier".into(),
+            settlement_account: AccountId(1), inventory: BTreeMap::from([(GoodId(60), 10)]),
+            status: sre_economy::BusinessStatus::Operating,
+        }).unwrap();
+        state.economy.commerce.register_listing(sre_economy::CommerceListing {
+            id: GoodId(61), seller: 50, seller_account: AccountId(2), name: "Bread".into(),
+            currency: CurrencyCode::new("USD").unwrap(), base_unit_price_minor: 100,
+            available_units: 10, max_elasticity_bps: 0, fulfilled_demand_units: 0,
+        }).unwrap();
+        let role = sre_institutions::RoleId(51);
+        let employer = sre_institutions::EmployerId(50);
+        state.institutions.workforce.register_employer(sre_institutions::Employer {
+            id: employer, name: "Cash-flow bakery".into(), status: EmployerStatus::Operating,
+            roles: [(role, sre_institutions::JobRole {
+                id: role, title: "Baker".into(), department: "Production".into(),
+                funded_positions: 1, active_positions: 0, hourly_wage_minor: 1_000,
+                standard_weekly_minutes: 2_400,
+            })].into_iter().collect(),
+            cash_reserve_minor: 9_000_000, revenue_per_period_minor: 9_000_000,
+            operating_cost_per_period_minor: 0, last_settled_period: 0, last_period_events: Vec::new(),
+        }).unwrap();
+        state.institutions.workforce.hire(employer, PersonId(52), role, 1, 2_400).unwrap();
+        state.economy.register_employer_account(employer.0, AccountId(2)).unwrap();
+        state.bind_business_employer(ProductionSiteId(50), employer).unwrap();
+
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        runtime.execute_enterprise_supply_order(
+            SimInstant::from_ticks(1), SupplyOrderRequest {
+                id: SupplyOrderId(1), supplier: sre_economy::SupplierId(60),
+                site: ProductionSiteId(50), good: GoodId(60), units: 10,
+                unit_price_minor: 100, payment_transaction: TransactionId(910),
+            },
+        ).unwrap();
+        runtime.execute_commerce_purchase(
+            SimInstant::from_ticks(2), PurchaseRequest {
+                transaction: TransactionId(911), buyer: 1, buyer_account: AccountId(1),
+                listing: GoodId(61), units: 5,
+            },
+        ).unwrap();
+        let (_, settlement) = runtime.execute_business_financial_settlement(
+            SimInstant::from_ticks(3), ProductionSiteId(50), employer, 2, 7_000,
+            InstitutionEventId(8_000),
+        ).unwrap();
+        assert_eq!(settlement.cash_flow.opening_cash_minor, -1_000);
+        assert_eq!(settlement.cash_flow.sales_revenue_minor, 500);
+        assert_eq!(settlement.cash_flow.closing_cash_minor, -500);
+        assert!(settlement.closure.is_some());
+        assert_eq!(runtime.state().economy.enterprise_network().site(ProductionSiteId(50)).unwrap().status,
+            sre_economy::BusinessStatus::Closed);
+        assert_eq!(runtime.state().institutions.workforce.employer(employer).unwrap().status,
+            EmployerStatus::Closed);
+    }
+
 }
