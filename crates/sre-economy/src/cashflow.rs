@@ -48,9 +48,13 @@ pub enum BusinessCashFlowError {
 }
 impl BusinessCashFlowBook {
     pub fn entries(&self) -> impl Iterator<Item = &BusinessCashFlowEntry> { self.entries.values() }
-    pub fn record(&mut self, ledger: &Ledger, site: ProductionSiteId, treasury: AccountId,
-        period: u64, event_id: u64, transaction_id: TransactionId, kind: BusinessCashFlowKind,
+    pub fn record(
+        &mut self,
+        ledger: &Ledger,
+        treasury: AccountId,
+        request: BusinessCashFlowRequest,
     ) -> Result<&BusinessCashFlowEntry, BusinessCashFlowError> {
+        let BusinessCashFlowRequest { site, period, event_id, transaction: transaction_id, kind } = request;
         if event_id == 0 { return Err(BusinessCashFlowError::InvalidEventId); }
         let account = ledger.account(treasury).ok_or(BusinessCashFlowError::UnknownTreasury)?;
         let transaction = ledger.transaction(transaction_id).ok_or(BusinessCashFlowError::UnknownTransaction)?;
