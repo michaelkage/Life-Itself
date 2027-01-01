@@ -26,6 +26,8 @@ The economy now owns an `EnterpriseNetwork` containing suppliers, production sit
 
 Production runs now calculate operating cost from actual output quantity and the site's configured per-unit cost, then debit the site treasury and credit its designated operating-cost account in the same staged ledger/inventory transaction. A production run requires its own transaction ID and replay identity. Insolvency propagation is performed only when a caller explicitly settles a business period; there is no scheduled financial polling or automatic background closure.
 
+Business cash-flow reconciliation is now available through `BusinessCashFlowBook`. A classified entry must reference an existing ledger transaction, the site's actual treasury account and a real signed treasury movement; the category is rejected if its inflow/outflow direction disagrees with the postings. Period statements aggregate actual sales, supplier payments, production costs, payroll, capital injections and owner withdrawals, and reconcile opening cash + net movement = closing treasury balance. This book records and reconciles transactions; it does not mint funds or infer unobserved cash movements. The simulation composition root is being wired to classify each business transaction as it is committed.
+
 All stock changes are concrete and inspectable. No supplier deliveries, production batches, customer sales or business closures are generated in the background.
 
 ## Workforce and wages

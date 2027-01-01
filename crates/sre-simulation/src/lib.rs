@@ -270,6 +270,28 @@ fn validate_npc_shop_visit(
     Ok(())
 }
 
+fn record_sale_cash_flow(
+    state: &mut SimulationState,
+    listing: GoodId,
+    period: u64,
+    event_id: u64,
+    transaction: TransactionId,
+) -> Result<(), CommerceTickError> {
+    let seller_account = state.economy.commerce.listing(listing)
+        .map(|item| item.seller_account);
+    let Some(account) = seller_account else { return Ok(()); };
+    let matches: Vec<_> = state.economy.enterprise_network().sites()
+        .filter(|site| site.treasury_account == account)
+        .map(|site| site.id)
+        .collect();
+    if let [site] = matches.as_slice() {
+        state.economy.record_business_cash_flow(
+            *site, period, event_id, transaction, sre_economy::BusinessCashFlowKind::SalesRevenue,
+        )?;
+    }
+    Ok(())
+}
+
 pub struct SimulationRuntime {
     runtime: AtomicTickRuntime<SimulationState, SimulationEvent>,
 }

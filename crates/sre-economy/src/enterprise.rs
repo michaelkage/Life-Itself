@@ -248,7 +248,7 @@ impl EnterpriseNetwork {
     pub fn register_inventory_reorder_policy(
         &mut self, policy: InventoryReorderPolicy,
     ) -> Result<(), EnterpriseError> {
-        self.enterprises.register_reorder_policy(policy)
+        self.register_reorder_policy(policy)
     }
 
     pub fn register_supplier(&mut self, supplier: Supplier) -> Result<(), EnterpriseError> {
