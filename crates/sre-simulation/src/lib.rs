@@ -602,7 +602,7 @@ impl SimulationRuntime {
                 period,
             }).map_err(CommerceTickError::Payroll)?;
             if let Some((site, _)) = state.business_employers.iter().find(|(_, bound)| **bound == attendance.employer) {
-                state.economy.record_business_cash_flow(*site, period, attendance_event_id.0, wage_transaction, sre_economy::BusinessCashFlowKind::Payroll)?;
+                state.economy.record_business_cash_flow(*site, period, wage_transaction.0, wage_transaction, sre_economy::BusinessCashFlowKind::Payroll)?;
             }
             let transaction = state.economy.ledger.transaction(wage_transaction)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
@@ -665,7 +665,7 @@ impl SimulationRuntime {
         let commit = self.execute_tick(target_tick, |state, events| {
             let order = state.economy.order_supplies(request)
                 .map_err(CommerceTickError::Enterprise)?;
-            state.economy.record_business_cash_flow(request.site, target_tick.ticks(), request.id.0, request.payment_transaction, sre_economy::BusinessCashFlowKind::SupplierPayment)?;
+            state.economy.record_business_cash_flow(request.site, target_tick.ticks(), request.payment_transaction.0, request.payment_transaction, sre_economy::BusinessCashFlowKind::SupplierPayment)?;
             let transaction = state.economy.ledger.transaction(order.payment_transaction)
                 .ok_or(CommerceTickError::MissingLedgerTransaction)?.clone();
             let event = EnterpriseSupplyOrderEvent { order, transaction };
@@ -773,7 +773,7 @@ impl SimulationRuntime {
                 .map_err(CommerceTickError::Enterprise)?;
             if receipt.operating_cost_minor > 0 {
                 if let (Some(site), Some(transaction)) = (recipe_site, receipt.transaction) {
-                    state.economy.record_business_cash_flow(site, target_tick.ticks(), request.event.0, transaction, sre_economy::BusinessCashFlowKind::ProductionOperatingCost)?;
+                    state.economy.record_business_cash_flow(site, target_tick.ticks(), transaction.0, transaction, sre_economy::BusinessCashFlowKind::ProductionOperatingCost)?;
                 }
             }
             let transaction = match receipt.transaction {
@@ -1170,6 +1170,7 @@ impl SimulationRuntime {
                                 transaction_id, owner.0, plan.shopfront, plan.listing, plan.units,
                             )?
                         };
+                        record_sale_cash_flow(state, plan.listing, target_tick.ticks(), transaction_id.0, transaction_id)?;
                         state.economy.complete_shopping_goal(owner.0, goal_id.0, transaction_id)?;
                         state.population.npcs.get_mut(owner)
                             .ok_or(PopulationError::RosterMismatch)?
@@ -2874,5 +2875,46 @@ mod tests {
         ));
     }
 
+
+    #[test]
+    fn configured_hygiene_goal_uses_a_real_shower_object_and_reduces_pressure() {
+        let mut state = funded_state();
+        state.population.npcs.insert(NpcId(880), NpcRecord {
+            id: NpcId(880), household: HouseholdId(880), life_stage: LifeStage::Adult,
+            birth_tick: SimInstant::ZERO, alive: true, tier: PopulationTier::Full,
+            goals: GoalBook::default(),
+        });
+        state.population.presence.place(NpcPresence {
+            owner: NpcId(880), status: PresenceStatus::AtLocation, location: LocationId(880),
+            journey_id: None, edge_id: None, edge_progress: 0, updated_tick: SimInstant::ZERO,
+        }).unwrap();
+        state.population.initialize_npc_needs(NpcId(880), BTreeMap::from([(NeedKind::Hygiene, 800)])).unwrap();
+        state.population.objects.register(WorldObject {
+            id: WorldObjectId(880), kind: WorldObjectKind::Furniture, name: "shower".into(),
+            location: LocationId(880), position: WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 },
+            ownership: ObjectOwnership::default(), availability: ObjectAvailability::Available,
+            capabilities: BTreeSet::from([InteractionCapability::Use]),
+            interaction: ObjectInteractionState::Available, quantity: None,
+        }).unwrap();
+        let mut catalog = ActionCatalog::default();
+        catalog.bind_goal_object_target("shower", InteractionCapability::Use).unwrap();
+        catalog.bind_need_goal("shower", NeedGoalBinding {
+            need: NeedKind::Hygiene, threshold_milli: 600, priority_milli: 900,
+        }).unwrap();
+        catalog.bind_object_need_effects(WorldObjectId(880), vec![
+            NeedEffect { need: NeedKind::Hygiene, delta_milli: -650 },
+        ]).unwrap();
+        let positions = BTreeMap::from([(NpcId(880), WorldPosition { x_mm: 0, y_mm: 0, z_mm: 0 })]);
+        let mut runtime = SimulationRuntime::new(state, SimInstant::ZERO);
+        for tick in 1..=8 {
+            runtime.execute_population_tick_with_households(
+                SimInstant::from_ticks(tick), &LodCadence::default(), &BTreeMap::new(), &BTreeSet::new(),
+                PopulationTickOptions { action_catalog: Some(&catalog), object_positions: Some(&positions), ..PopulationTickOptions::empty() },
+            ).unwrap();
+        }
+        let followed = runtime.state().population.follow_npc(NpcId(880), SimInstant::from_ticks(8), 20).unwrap();
+        assert_eq!(followed.needs.get(&NeedKind::Hygiene), Some(&150));
+        assert!(followed.recent_object_events.iter().any(|event| event.kind == sre_population::ObjectEventKind::Completed));
+    }
 
 }
